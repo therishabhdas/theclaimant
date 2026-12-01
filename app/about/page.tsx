@@ -11,26 +11,31 @@ export const metadata: Metadata = {
 const principles = [
   {
     number: "01",
-    title: "Power needs people and supplies.",
-    text: "A title cannot feed a city or march an army. Coin, roads, grain, ships, horses, fortresses, and willing allies determine what a ruler can actually do. Mustering takes time; victory can leave debts behind.",
+    title: "Authority is not the same as influence.",
+    text: "Offices and delegations record formal authority; claims and recognition can remain disputed. Recorded resources, relationships, forces, supplies, and territorial control shape practical leverage. Characters may attempt actions without permission, but outcomes can be resisted, delayed, or fail.",
   },
   {
     number: "02",
-    title: "Information travels at human speed.",
-    text: "Ravens, couriers, ships, and rumor have distance, delay, and risk. Characters act on what they have plausibly learned—not on facts available only to the player or narrator.",
+    title: "Knowledge has boundaries.",
+    text: "Characters receive public events and character-scoped facts; a player's information does not automatically become the character's. Courier and raven journeys are not independently simulated.",
   },
   {
     number: "03",
-    title: "A house is not a single mind.",
-    text: "Kin, bannermen, cadet branches, regents, heirs, and rival claimants have overlapping loyalties. A house's words and sigil are history, not a script for how every member must behave.",
+    title: "A title does not guarantee obedience.",
+    text: "Characters can refuse, resist, disobey, or betray. Their decisions reflect their own recorded relationships, loyalties, ambitions, resources, and knowledge—not rank alone.",
   },
   {
     number: "04",
-    title: "Legitimacy is not obedience.",
-    text: "The Crown is strongest near King's Landing. Beyond the capital, great lords control their own men, justice, roads, and revenues. A lawful claim can be resisted; an order can be delayed, reinterpreted, or refused.",
+    title: "Turns resolve together.",
+    text: "Each assigned player submits one primary order during a 48-hour planning window. Player and AI-character orders resolve together; the shared clock advances seven days once resolution completes. Acceptance is not a guarantee of success.",
   },
   {
     number: "05",
+    title: "Military outcomes use recorded state.",
+    text: "Completed musters create formations; marches follow recorded routes and durations; known provisions are consumed, and shortages can cause attrition and morale loss. Battles and sieges persist, but a field battle alone does not transfer territorial control. Regional force estimates are not armies already raised.",
+  },
+  {
+    number: "06",
     title: "The starting state stays open.",
     text: "No later campaign, betrayal, arrest, death, or victory is treated as inevitable. The opening is a deliberate freeze-frame; what follows comes from character decisions and their consequences.",
   },
@@ -215,16 +220,17 @@ export default function AboutPage() {
         </div>
         <div className="player-copy">
           <p>
-            Take the perspective of a noble house or aspiring ruler. Seek
-            recognition, preserve the peace, secure your family, build an
-            alliance, or make a claim of your own. The realm offers no clean
-            choice without a price.
+            Take the perspective of one assigned character, not an entire
+            house. Seek recognition, preserve the peace, secure your family,
+            build an alliance, or make a claim of your own. The realm offers no
+            clean choice without a price.
           </p>
           <p>
-            Armies need food and time. Messages can arrive too late. A marriage
-            binds two families but may create new rivals. A promise can win an
-            ally today and become a debt tomorrow. The chronicle follows the
-            consequences—not a fixed route to the throne.
+            Political claims and appointments can remain contested until they
+            are recognized. An attempted seizure does not itself change control;
+            military outcomes are committed from recorded formations and
+            circumstances. Private action outcomes are shown only to the player
+            assigned to that character, while public events remain separate.
           </p>
           <Link className="button-primary" href="/#opening">
             Return to the opening state <span aria-hidden="true">↗</span>

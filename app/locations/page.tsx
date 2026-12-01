@@ -7,7 +7,7 @@ import { createClient } from "../../lib/supabase/server";
 export const metadata: Metadata = {
   title: "Playable Locations",
   description:
-    "Explore the 30 playable locations of Westeros, their strategic importance, regions, and current house affiliations.",
+    "Explore the 30 playable locations of Westeros, their strategic importance, regions, and opening affiliations.",
 };
 
 type Location = {
@@ -18,7 +18,6 @@ type Location = {
   location_type: string;
   description: string;
   starting_house: string | null;
-  house: string | null;
   top_10_rank: number | null;
   is_top_10: boolean;
   is_playable: boolean;
@@ -51,11 +50,7 @@ function LocationCard({ location }: { location: Location }) {
           <dd>{location.region}</dd>
         </div>
         <div>
-          <dt>Current house</dt>
-          <dd>{location.house ?? "Not recorded"}</dd>
-        </div>
-        <div>
-          <dt>Opening house</dt>
+          <dt>House at opening</dt>
           <dd>{location.starting_house ?? "Not established"}</dd>
         </div>
         <div>
@@ -72,7 +67,7 @@ async function LocationDirectory() {
   const { data, error } = await supabase
     .from("playable_locations")
     .select(
-      "id, slug, name, region, location_type, description, starting_house, house, top_10_rank, is_top_10, is_playable",
+      "id, slug, name, region, location_type, description, starting_house, top_10_rank, is_top_10, is_playable",
     );
 
   if (error) {
@@ -160,8 +155,9 @@ export default function LocationsPage() {
         <h1>Thirty places.<br /><em>Countless pressures.</em></h1>
         <p>
           Ports, castles, crossings, and seats of power shape what characters
-          can command—and how far their influence can reach. Control and
-          allegiance can change as the story unfolds.
+          can command—and how far their influence can reach. This directory
+          shows opening affiliations, not live territorial control or garrison
+          strength; those can change through resolved campaign events.
         </p>
         <div className="directory-hero-stat">
           <strong>30</strong>

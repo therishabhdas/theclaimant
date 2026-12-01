@@ -7,7 +7,7 @@ import { createClient } from "../../lib/supabase/server";
 export const metadata: Metadata = {
   title: "Playable Characters",
   description:
-    "Meet the playable characters of The Claimant: their opening roles, relationships, current circumstances, claims, and gameplay themes.",
+    "Meet the playable characters of The Claimant through their opening roles, relationships, claims, and gameplay themes.",
 };
 
 type Character = {
@@ -23,21 +23,14 @@ type Character = {
   opening_relationships: string;
   gameplay_focus: string[];
   opening_status: string;
-  current_status: string;
   opening_life_status: string;
-  current_life_status: string;
   opening_presence: string;
   is_playable: boolean;
   opening_location_id: number | null;
-  current_location_id: number | null;
   opening_claim_target: string | null;
-  current_claim_target: string | null;
   opening_claim_basis: string | null;
-  current_claim_basis: string | null;
   opening_claim_status: string;
-  current_claim_status: string;
   opening_claim_summary: string | null;
-  current_claim_summary: string | null;
   political_power: number | null;
   military_power: number | null;
   economic_power: number | null;
@@ -80,11 +73,9 @@ function formatStatus(value: string) {
 function CharacterCard({
   character,
   openingLocationName,
-  locationName,
 }: {
   character: Character;
   openingLocationName: string | null;
-  locationName: string | null;
 }) {
   const ratings = powerRatings
     .map(({ key, label }) => ({
@@ -119,11 +110,7 @@ function CharacterCard({
           <dd>{character.opening_claim_target ?? "No claim recorded"}</dd>
         </div>
         <div>
-          <dt>Current status</dt>
-          <dd>{character.current_status}</dd>
-        </div>
-        <div>
-          <dt>Opening location</dt>
+          <dt>Location at opening</dt>
           <dd>
             {character.opening_location_id
               ? openingLocationName ?? "Not recorded"
@@ -131,16 +118,12 @@ function CharacterCard({
           </dd>
         </div>
         <div>
-          <dt>Current location</dt>
-          <dd>{locationName ?? "Not recorded"}</dd>
-        </div>
-        <div>
           <dt>Region</dt>
           <dd>{character.region ?? "Not specified"}</dd>
         </div>
         <div>
-          <dt>Current life status</dt>
-          <dd>{formatStatus(character.current_life_status)}</dd>
+          <dt>Life status at opening</dt>
+          <dd>{formatStatus(character.opening_life_status)}</dd>
         </div>
         <div>
           <dt>Opening house</dt>
@@ -150,23 +133,7 @@ function CharacterCard({
           <dt>Birth house</dt>
           <dd>{character.birth_house ?? "Not established"}</dd>
         </div>
-        <div>
-          <dt>Claim status</dt>
-          <dd>{formatStatus(character.current_claim_status)}</dd>
-        </div>
-        <div>
-          <dt>Claim target</dt>
-          <dd>{character.current_claim_target ?? "No claim recorded"}</dd>
-        </div>
       </dl>
-
-      {character.current_claim_summary && (
-        <div className="character-claim">
-          <h4>Current claim and standing</h4>
-          <p>{character.current_claim_summary}</p>
-          {character.current_claim_basis && <p>{character.current_claim_basis}</p>}
-        </div>
-      )}
 
       {character.opening_claim_summary && (
         <div className="character-details">
@@ -189,14 +156,19 @@ function CharacterCard({
       </div>
 
       {ratings.length > 0 && (
-        <dl className="character-ratings">
-          {ratings.map(({ label, value }) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd><span style={{ width: `${value}%` }} /><strong>{value}</strong></dd>
-            </div>
-          ))}
-        </dl>
+        <>
+          <p className="directory-description">
+            Opening reference ratings, not a live calculation of authority or influence.
+          </p>
+          <dl className="character-ratings">
+            {ratings.map(({ label, value }) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd><span style={{ width: `${value}%` }} /><strong>{value}</strong></dd>
+              </div>
+            ))}
+          </dl>
+        </>
       )}
       {!character.is_playable && <p className="character-not-playable">Not currently playable</p>}
     </article>
@@ -208,7 +180,7 @@ async function CharacterDirectory() {
   const { data, error } = await supabase
     .from("playable_characters")
     .select(
-      "id, slug, display_name, aliases, playable_group, region, starting_house, birth_house, opening_title, opening_relationships, gameplay_focus, opening_status, current_status, opening_life_status, current_life_status, opening_presence, is_playable, opening_location_id, current_location_id, opening_claim_target, current_claim_target, opening_claim_basis, current_claim_basis, opening_claim_status, current_claim_status, opening_claim_summary, current_claim_summary, political_power, military_power, economic_power, naval_power, intelligence_power, diplomatic_power, legitimacy_power, popular_support",
+      "id, slug, display_name, aliases, playable_group, region, starting_house, birth_house, opening_title, opening_relationships, gameplay_focus, opening_status, opening_life_status, opening_presence, is_playable, opening_location_id, opening_claim_target, opening_claim_basis, opening_claim_status, opening_claim_summary, political_power, military_power, economic_power, naval_power, intelligence_power, diplomatic_power, legitimacy_power, popular_support",
     )
     .order("id", { ascending: true });
 
@@ -226,10 +198,7 @@ async function CharacterDirectory() {
   const characters = (data ?? []) as Character[];
   const locationIds = [...new Set(
     characters
-      .flatMap((character) => [
-        character.opening_location_id,
-        character.current_location_id,
-      ])
+      .map((character) => character.opening_location_id)
       .filter((id): id is number => id !== null),
   )];
   let locationNames = new Map<number, string>();
@@ -245,7 +214,7 @@ async function CharacterDirectory() {
       return (
         <section className="directory-content">
           <p className="directory-error" role="alert">
-            Character records loaded, but current location names could not be retrieved.
+              Character records loaded, but opening location names could not be retrieved.
           </p>
         </section>
       );
@@ -300,11 +269,6 @@ async function CharacterDirectory() {
                       ? locationNames.get(character.opening_location_id) ?? null
                       : null
                   }
-                  locationName={
-                    character.current_location_id
-                      ? locationNames.get(character.current_location_id) ?? null
-                      : null
-                  }
                 />
               ))}
             </div>
@@ -328,9 +292,9 @@ export default function CharactersPage() {
         <p className="eyebrow"><span />FORTY LIVES, NO SINGLE VERSION OF THE TRUTH</p>
         <h1>Power has<br /><em>a human face.</em></h1>
         <p>
-          Each character begins with relationships, obligations, and a
-          particular view of the realm. Their future status, location, and
-          claims belong to the campaign—not to a predetermined ending.
+          These cards show the opening roster, not live campaign state.
+          Current changes and private knowledge are kept out of this public
+          directory; assigned players see their character-specific account view.
         </p>
         <div className="directory-hero-stat">
           <strong>40</strong>

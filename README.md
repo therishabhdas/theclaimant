@@ -1,25 +1,34 @@
 # The Claimant
 
-The Claimant is an editorial landing site for a political role-playing game set
-in Westeros. It introduces the realm at a deliberate moment of uncertainty:
+The Claimant is a political role-playing game set in Westeros. Its public pages
+introduce the realm at a deliberate moment of uncertainty:
 immediately after King Robert I Baratheon's death, before Eddard Stark publicly
 challenges the succession and before a war of succession has begun.
 
 The site presents the opening political situation, the nine regions of
-Westeros, and the principles that shape the game's world: power depends on
-people and material resources, information takes time to travel, and no
-character knows more than they could plausibly have learned.
+Westeros, and the principles that shape the game's world: authority and
+influence are distinct, political actions can be attempted without permission,
+and character-specific knowledge is not shared automatically.
 
-> The website remains an introduction to the game and its setting. A
-> server-side gameplay turn endpoint is available; an interactive gameplay
-> interface is not yet included.
+> The authenticated account includes character assignment, shared-turn order
+> submission, private player outcomes, and a public realm overview. It is a
+> text-order interface, not a full map or tactical-control client.
 
 ## Pages
 
 - **Home (`/`)** — Introduces the unsettled succession, key political
   pressures, and the nine regions of Westeros.
 - **About (`/about`)** — Explains the opening state, centers of power, world
-  principles, and the distinction between public and private knowledge.
+  principles, shared turns, authority and influence, military resolution, and
+  the distinction between public and private knowledge.
+- **Characters (`/characters`)** — Shows the public opening roster and
+  reference ratings; live campaign changes and character-specific knowledge
+  are not exposed in this directory.
+- **Locations (`/locations`)** — Shows the playable-location catalogue and
+  opening affiliations, not live territorial control or garrison strength.
+- **Account (`/account`)** — Lets an authenticated player draw one character,
+  submit one primary order per shared turn, view that character's private
+  resolved outcome, and read the public realm overview.
 - **System check (`/inspect`)** — An intentionally unlinked, public read-only
   diagnostic page. It checks the registered application tables and their
   expected columns, reports estimated row counts except for private tables,
@@ -27,8 +36,8 @@ character knows more than they could plausibly have learned.
   an inference request. Never add record contents or credential values to its
   output.
 
-The home and About pages share navigation and a footer and adapt to mobile and
-desktop screens.
+The public pages share navigation and a footer and adapt to mobile and desktop
+screens. The account route requires authentication.
 
 ## Getting started
 
@@ -280,8 +289,10 @@ players. Passing a user ID includes that player's assignment, resources,
 location, and personality, but does not filter the wider canonical context.
 The account page displays the signed-in character's profile, recorded traits,
 ambitions, loyalties, claims, and only that character's known or suspected
-secrets. Its realm overview uses public events and diplomacy records marked
-`is_public`; keep private political information out of those public summaries.
+secrets. Public character and location directories show opening-state catalogue
+data rather than unfiltered live campaign fields. The realm overview uses public
+events and diplomacy records marked `is_public`; keep private political
+information out of those public summaries.
 If the world-state migration was already run, rerun its latest version to add
 the public visibility fields used by the account overview.
 

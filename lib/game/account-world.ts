@@ -51,6 +51,8 @@ type CharacterHouse = {
   id: number;
   name: string;
   treasury_amount: number | null;
+  treasury_is_estimate: boolean;
+  treasury_source_note: string | null;
   army_size: number | null;
   liege_house_id: number | null;
 };
@@ -204,7 +206,7 @@ export async function getCharacterAccountDetails(
     houseIds.length > 0
       ? supabase
           .from("houses")
-          .select("id, name, treasury_amount, army_size, liege_house_id")
+          .select("id, name, treasury_amount, treasury_is_estimate, treasury_source_note, army_size, liege_house_id")
           .in("id", houseIds)
       : Promise.resolve({ data: [], error: null }),
     loyaltyCharacterIds.length > 0

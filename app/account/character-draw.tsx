@@ -84,16 +84,28 @@ function CharacterDetails({
             </div>
           </dl>
           {details?.currentHouse && (
-            <dl className="assigned-character-facts assigned-house-resources">
-              <div>
-                <dt>House treasury</dt>
-                <dd>{details.currentHouse.treasury_amount ?? "Not recorded"}</dd>
-              </div>
-              <div>
-                <dt>Recorded army</dt>
-                <dd>{details.currentHouse.army_size ?? "Not recorded"}</dd>
-              </div>
-            </dl>
+            <>
+              <dl className="assigned-character-facts assigned-house-resources">
+                <div>
+                  <dt>
+                    {details.currentHouse.treasury_is_estimate
+                      ? "Estimated house treasury"
+                      : "Recorded house treasury"}
+                  </dt>
+                  <dd>{details.currentHouse.treasury_amount ?? "Not recorded"}</dd>
+                </div>
+                <div>
+                  <dt>House army record</dt>
+                  <dd>{details.currentHouse.army_size ?? "Not recorded"}</dd>
+                </div>
+              </dl>
+              {details.currentHouse.treasury_source_note && (
+                <p className="account-detail-empty">{details.currentHouse.treasury_source_note}</p>
+              )}
+              <p className="account-detail-empty">
+                This house-level figure is separate from formations created by completed musters.
+              </p>
+            </>
           )}
         </section>
 
@@ -149,6 +161,9 @@ function CharacterDetails({
                 </div>
               ))}
           </dl>
+          <p className="account-detail-empty">
+            These are opening reference ratings, not live calculations of authority or influence.
+          </p>
         </section>
 
         <section className="assigned-character-section">

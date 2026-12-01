@@ -259,6 +259,7 @@ export default function WorldTurnPanel({
           {status.latestOutcome && (
             <section className="world-turn-outcome" aria-label="Your latest resolved action">
               <p className="eyebrow">YOUR LAST RESOLVED OUTCOME · TURN {status.latestOutcome.turnNumber}</p>
+              <p>Your private outcome is visible only to the player assigned to this character.</p>
               <strong>
                 {orderStatusLabel(status.latestOutcome.decisionStatus)} ·{" "}
                 {executionStatusLabel(status.latestOutcome.executionStatus)}
@@ -282,7 +283,10 @@ export default function WorldTurnPanel({
             <form className="world-turn-form" onSubmit={submitOrder}>
               <label htmlFor="world-turn-order">Your primary order</label>
               <p id="world-turn-help">
-                Describe one order for your assigned character. It will be checked against the current world state before it is recorded.
+                Describe one in-character order. It is recorded as an intent and
+                resolved with the realm after planning closes. Acceptance does
+                not guarantee success; circumstances and other characters may
+                cause it to fail, be resisted, delayed, or only partly carried out.
               </p>
               <textarea
                 id="world-turn-order"
