@@ -1944,7 +1944,6 @@ begin
             ));
             v_execution_status := 'executed';
             v_consequence := 'The formation was divided without duplicating troops or known provisions; compatible known composition, morale, readiness, and source command were preserved.';
-            end if;
           end if;
         end if;
 
