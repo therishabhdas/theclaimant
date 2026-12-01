@@ -512,10 +512,10 @@ declare
   recognition_id bigint;
   detention_id bigint;
   outcome_id bigint;
-  resolution_plan jsonb;
+  v_resolution_plan jsonb;
   planned_result text;
   planned_consequence text;
-  state_changes jsonb;
+  v_state_changes jsonb;
   effect_row record;
   previous_effect_value text;
   resulting_effect_value text;
@@ -587,10 +587,10 @@ begin
       continue;
     end if;
 
-    resolution_plan := order_row.resolution_outcome;
-    planned_result := resolution_plan ->> 'result';
-    planned_consequence := resolution_plan ->> 'consequence';
-    state_changes := '[]'::jsonb;
+    v_resolution_plan := order_row.resolution_outcome;
+    planned_result := v_resolution_plan ->> 'result';
+    planned_consequence := v_resolution_plan ->> 'consequence';
+    v_state_changes := '[]'::jsonb;
     position_id := null;
     delegation_id := null;
     claim_id := null;
@@ -625,7 +625,7 @@ begin
         'executed', 'partially_executed', 'attempted', 'failed', 'resisted', 'delayed'
       )
       or planned_consequence is null
-      or jsonb_typeof(resolution_plan -> 'effects') is distinct from 'array' then
+      or jsonb_typeof(v_resolution_plan -> 'effects') is distinct from 'array' then
       update public.political_action_outcomes
       set execution_status = 'failed',
           consequence = 'The political attempt has no valid contextual adjudication plan.'
@@ -646,7 +646,7 @@ begin
             else
               'The political result remains unresolved; no supported state change was committed.'
           end,
-          resolution_plan = resolution_plan
+          resolution_plan = v_resolution_plan
       where id = outcome_id;
       continue;
     end if;
@@ -672,7 +672,7 @@ begin
         v_execution_status := 'executed';
         v_authority_status := 'contested';
         v_consequence := 'The claim was recorded; it does not itself confer recognized authority.';
-        state_changes := jsonb_build_array(jsonb_build_object(
+        v_state_changes := jsonb_build_array(jsonb_build_object(
           'type', 'claim',
           'id', claim_id,
           'previousState', null,
@@ -750,7 +750,7 @@ begin
           and position.position_status not in ('removed', 'vacant')
           and exists (
             select 1
-            from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+            from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
             where effect.value ->> 'type' = 'position'
               and (effect.value ->> 'authorityPositionId')::bigint = position.id
               and effect.value ->> 'positionStatus' = 'removed'
@@ -770,7 +770,7 @@ begin
               and delegation.status = 'active'
               and exists (
                 select 1
-                from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+                from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
                 where effect.value ->> 'type' = 'delegation'
                   and (effect.value ->> 'delegationId')::bigint = delegation.id
                   and effect.value ->> 'status' = 'revoked'
@@ -781,7 +781,7 @@ begin
             where delegation.id = effect_row.id
             returning delegation.status into resulting_effect_value;
             if found then
-              state_changes := state_changes || jsonb_build_array(jsonb_build_object(
+              v_state_changes := v_state_changes || jsonb_build_array(jsonb_build_object(
                 'type', 'delegation',
                 'id', effect_row.id,
                 'previousState', jsonb_build_object('status', effect_row.status),
@@ -841,7 +841,7 @@ begin
           and delegation.status = 'active'
           and exists (
             select 1
-            from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+            from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
             where effect.value ->> 'type' = 'delegation'
               and (effect.value ->> 'delegationId')::bigint = delegation.id
               and effect.value ->> 'status' = 'revoked'
@@ -870,7 +870,7 @@ begin
           and position.position_status not in ('removed', 'vacant')
           and exists (
             select 1
-            from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+            from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
             where effect.value ->> 'type' = 'recognition'
               and (effect.value ->> 'authorityPositionId')::bigint = position.id
               and (effect.value ->> 'recognizedByCharacterId')::integer = order_row.actor_id
@@ -894,7 +894,7 @@ begin
           where position.id = (order_row.action ->> 'authorityPositionId')::bigint;
           v_execution_status := 'executed';
           v_consequence := 'The actor recorded recognition; other characters may still dispute the position or refuse obedience.';
-          state_changes := jsonb_build_array(jsonb_build_object(
+          v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'recognition',
             'id', recognition_id,
             'previousState', null,
@@ -921,7 +921,7 @@ begin
           and position.position_status not in ('removed', 'vacant')
           and exists (
             select 1
-            from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+            from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
             where effect.value ->> 'type' = 'position'
               and (effect.value ->> 'authorityPositionId')::bigint = position.id
               and effect.value ->> 'positionStatus' = 'contested'
@@ -946,7 +946,7 @@ begin
           and position.position_status not in ('removed', 'vacant')
           and exists (
             select 1
-            from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+            from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
             where effect.value ->> 'type' = 'position'
               and (effect.value ->> 'authorityPositionId')::bigint = position.id
               and effect.value ->> 'positionStatus' = 'contested'
@@ -988,7 +988,7 @@ begin
             and detention.started_turn = new.turn_number
           order by detention.id desc
           limit 1;
-          state_changes := jsonb_build_array(jsonb_build_object(
+          v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'detention_attempt',
             'id', detention_id,
             'previousState', null,
@@ -1019,7 +1019,7 @@ begin
       when 'betray' then
         for effect_row in
           select effect.value
-          from jsonb_array_elements(resolution_plan -> 'effects') as effect(value)
+          from jsonb_array_elements(v_resolution_plan -> 'effects') as effect(value)
         loop
           if effect_row.value ->> 'type' = 'loyalty'
             and (order_row.action ->> 'targetCharacterId') is not null then
@@ -1035,7 +1035,7 @@ begin
               where loyalty.id = (effect_row.value ->> 'loyaltyId')::bigint
               returning loyalty.strength::text into resulting_effect_value;
               if found then
-                state_changes := state_changes || jsonb_build_array(jsonb_build_object(
+                v_state_changes := v_state_changes || jsonb_build_array(jsonb_build_object(
                   'type', 'loyalty',
                   'id', (effect_row.value ->> 'loyaltyId')::bigint,
                   'previousStrength', previous_effect_value,
@@ -1067,7 +1067,7 @@ begin
                 and relation.status = 'active'
               returning relation.status into resulting_effect_value;
               if found then
-                state_changes := state_changes || jsonb_build_array(jsonb_build_object(
+                v_state_changes := v_state_changes || jsonb_build_array(jsonb_build_object(
                   'type', 'diplomacy',
                   'id', (effect_row.value ->> 'diplomacyRecordId')::bigint,
                   'previousStatus', previous_effect_value,
@@ -1078,11 +1078,11 @@ begin
           end if;
         end loop;
         v_execution_status := case
-          when jsonb_array_length(state_changes) > 0 then 'executed'
+          when jsonb_array_length(v_state_changes) > 0 then 'executed'
           else 'attempted'
         end;
         v_authority_status := 'unknown';
-        v_consequence := case when jsonb_array_length(state_changes) > 0
+        v_consequence := case when jsonb_array_length(v_state_changes) > 0
           then 'Recorded loyalty or agreements changed as specified; all other ties remain unchanged.'
           else 'The betrayal was attempted, but no matching recorded loyalty or agreement changed.'
         end;
@@ -1108,7 +1108,7 @@ begin
       from public.political_authority_positions as position
       where position.id = position_id;
       if resulting_position_state is distinct from previous_position_state then
-        state_changes := state_changes || jsonb_build_array(jsonb_build_object(
+        v_state_changes := v_state_changes || jsonb_build_array(jsonb_build_object(
           'type', 'position',
           'id', position_id,
           'previousState', previous_position_state,
@@ -1125,7 +1125,7 @@ begin
       from public.political_delegations as delegation
       where delegation.id = delegation_id;
       if resulting_delegation_state is distinct from previous_delegation_state then
-        state_changes := state_changes || jsonb_build_array(jsonb_build_object(
+        v_state_changes := v_state_changes || jsonb_build_array(jsonb_build_object(
           'type', 'delegation',
           'id', delegation_id,
           'previousState', previous_delegation_state,
@@ -1137,8 +1137,8 @@ begin
     set execution_status = v_execution_status,
         authority_status = v_authority_status,
         consequence = v_consequence,
-        resolution_plan = resolution_plan,
-        state_changes = state_changes
+        resolution_plan = v_resolution_plan,
+        state_changes = v_state_changes
     where id = outcome_id;
   end loop;
 

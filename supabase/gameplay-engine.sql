@@ -242,7 +242,13 @@ begin
         updated_at = now()
     where order_row.world_state_id = 1
       and order_row.status = 'mustering'
-    returning id, house_id, force_size, status, elapsed_days, required_days
+    returning
+      order_row.id,
+      order_row.house_id,
+      order_row.force_size,
+      order_row.status,
+      order_row.elapsed_days,
+      order_row.required_days
   loop
     if completed_order.status = 'ready' then
       state_changes := state_changes || jsonb_build_array(jsonb_build_object(

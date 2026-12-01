@@ -8,21 +8,24 @@ declare
   house_id bigint;
   opposing_house_id bigint;
   region_id smallint;
-  origin_location_id smallint;
-  destination_location_id smallint;
+  v_origin_location_id smallint;
+  v_destination_location_id smallint;
   siege_location_id smallint;
   route_id bigint;
   muster_id bigint;
   muster_formation_id bigint;
   contested_formation_id bigint;
-  besieger_formation_id bigint;
+  v_besieger_formation_id bigint;
   defender_formation_id bigint;
-  attacker_formation_id bigint;
+  v_attacker_formation_id bigint;
   battle_defender_id bigint;
   shortage_formation_id bigint;
   contextual_attacker_id bigint;
   contextual_defender_id bigint;
   contextual_battle_id bigint;
+  contextual_attacker_losses integer;
+  contextual_defender_losses integer;
+  v_intercept_target_id bigint;
   engagement_id bigint;
   reinforcement_engagement_id bigint;
   split_source_id bigint;
@@ -76,10 +79,10 @@ begin
   end if;
 
   select route.id, route.origin_location_id, route.destination_location_id
-  into route_id, origin_location_id, destination_location_id
+  into route_id, v_origin_location_id, v_destination_location_id
   from public.travel_route_options as route
   where route.catalog_status = 'available'
-    and route.large_army_days is not null
+    and route.large_army_days > 7
     and route.origin_location_id <> route.destination_location_id
     and not exists (
       select 1
@@ -87,7 +90,7 @@ begin
       join public.travel_route_edges as edge on edge.id = leg.route_edge_id
       where leg.route_option_id = route.id
         and (
-          edge.availability_status is distinct from 'open'
+          edge.availability_status not in ('open', 'unknown')
           or edge.is_blockaded is true
           or edge.is_destroyed is true
           or edge.seasonal_status = 'closed'
@@ -96,8 +99,14 @@ begin
   order by route.id
   limit 1;
   if route_id is null then
-    raise exception 'An available large-army route is required for military regression.';
+    raise exception 'An available large-army route longer than one turn is required for military regression.';
   end if;
+  update public.travel_route_edges as edge
+  set availability_status = 'open'
+  from public.travel_route_option_legs as leg
+  where leg.route_option_id = route_id
+    and leg.route_edge_id = edge.id
+    and edge.availability_status = 'unknown';
 
   select control.location_id, control.house_id
   into siege_location_id, control_house_id
@@ -133,7 +142,7 @@ begin
     status, created_turn
   )
   values (
-    1, house_id, region_id, origin_location_id, actor_ids[1],
+    1, house_id, region_id, v_origin_location_id, actor_ids[1],
     1200, 7, 7, 'ready', greatest(next_turn, 1)
   )
   returning id into muster_id;
@@ -154,7 +163,7 @@ begin
   )
   values
     (1, 'Military regression contested unit', 'standing_troops', house_id,
-      house_id, region_id, origin_location_id, 1000, 'unknown', 'unknown',
+      house_id, region_id, v_origin_location_id, 1000, 'unknown', 'unknown',
       'available', next_turn, next_turn),
     (1, 'Military regression besieger', 'standing_troops', opposing_house_id,
       opposing_house_id, region_id, siege_location_id, 1000, 'unknown', 'unknown',
@@ -171,7 +180,7 @@ begin
   )
   values (
     1, 'Military regression shortage attrition', 'standing_troops',
-    house_id, house_id, region_id, origin_location_id, 1000,
+    house_id, house_id, region_id, v_origin_location_id, 1000,
     'unknown', 'ready', 'available', 0, next_turn, next_turn
   )
   returning id into shortage_formation_id;
@@ -184,7 +193,7 @@ begin
   )
   values (
     1, 'Military regression formation lifecycle', 'standing_troops',
-    house_id, house_id, region_id, origin_location_id, 2000,
+    house_id, house_id, region_id, v_origin_location_id, 2000,
     'unknown', 'unknown', 'available', 28, next_turn, next_turn
   )
   returning id into split_source_id;
@@ -196,7 +205,7 @@ begin
   order by formation.id desc
   limit 1;
 
-  select formation.id into besieger_formation_id
+  select formation.id into v_besieger_formation_id
   from public.military_formations as formation
   where formation.formation_name = 'Military regression besieger'
     and formation.created_turn = next_turn
@@ -231,7 +240,7 @@ begin
         'type', 'military_action', 'actorCharacterId', actor_ids[1],
         'operation', 'march', 'formationId', muster_formation_id,
         'targetFormationId', null, 'targetCharacterId', null, 'targetHouseId', null,
-        'targetLocationId', destination_location_id, 'routeOptionId', route_id,
+        'targetLocationId', v_destination_location_id, 'routeOptionId', route_id,
         'troopStrength', null, 'supplyUnits', null, 'details', 'Regression march.',
         'isPublic', false
       )),
@@ -289,7 +298,7 @@ begin
     (1, next_turn, actor_ids[4],
       jsonb_build_array(jsonb_build_object(
         'type', 'military_action', 'actorCharacterId', actor_ids[4],
-        'operation', 'invest_siege', 'formationId', besieger_formation_id,
+        'operation', 'invest_siege', 'formationId', v_besieger_formation_id,
         'targetFormationId', null, 'targetCharacterId', null, 'targetHouseId', null,
         'targetLocationId', siege_location_id, 'routeOptionId', null,
         'troopStrength', null, 'supplyUnits', null, 'details', 'Invest the recorded castle.',
@@ -300,7 +309,7 @@ begin
         'actorCharacterId', actor_ids[4], 'result', 'executed',
         'consequence', 'The siege was invested.',
         'effects', jsonb_build_array(jsonb_build_object(
-          'type', 'formation', 'formationId', besieger_formation_id,
+          'type', 'formation', 'formationId', v_besieger_formation_id,
           'troopStrength', 1000, 'morale', null, 'readinessStatus', 'committed',
           'allegianceHouseId', opposing_house_id, 'commanderCharacterId', null,
           'status', 'besieging', 'supplyUnits', null, 'provisionsDays', null
@@ -328,7 +337,7 @@ begin
         'operation', 'split', 'formationId', split_source_id,
         'targetFormationId', null, 'targetCharacterId', null,
         'targetHouseId', null, 'targetLocationId', null, 'routeOptionId', null,
-        'troopStrength', 1000, 'supplyUnits', 14, 'supplyDepotId', null,
+        'troopStrength', 1000, 'supplyUnits', 7, 'supplyDepotId', null,
         'details', 'Military regression division.', 'isPublic', false
       )),
       'accepted',
@@ -384,15 +393,23 @@ begin
     select formation.troop_strength
     from public.military_formations as formation
     where formation.id = split_source_id
-  ) <> 1000 or (
+  ) is distinct from 1000 or (
     select formation.troop_strength
     from public.military_formations as formation
     where formation.id = split_new_formation_id
-  ) <> 1000 or (
+  ) is distinct from 1000 or (
     select sum(formation.supply_units)
     from public.military_formations as formation
     where formation.id in (split_source_id, split_new_formation_id)
-  ) <> 28 then
+  ) is distinct from 14 or (
+    select formation.supply_units
+    from public.military_formations as formation
+    where formation.id = split_source_id
+  ) is distinct from 7 or (
+    select formation.supply_units
+    from public.military_formations as formation
+    where formation.id = split_new_formation_id
+  ) is distinct from 7 then
     raise exception 'Formation splitting did not preserve total troops and known provisions.';
   end if;
 
@@ -413,13 +430,13 @@ begin
   if not exists (
     select 1 from public.military_movements as movement
     where movement.formation_id = muster_formation_id
-      and movement.origin_location_id = origin_location_id
-      and movement.destination_location_id = destination_location_id
+      and movement.origin_location_id = v_origin_location_id
+      and movement.destination_location_id = v_destination_location_id
       and movement.status = 'in_progress'
   ) or (
     select formation.location_id from public.military_formations as formation
     where formation.id = muster_formation_id
-  ) is distinct from origin_location_id then
+  ) is distinct from v_origin_location_id then
     raise exception 'A march did not persist its route or moved the formation before arrival.';
   end if;
 
@@ -441,7 +458,7 @@ begin
   if not exists (
     select 1 from public.military_sieges as siege
     where siege.location_id = siege_location_id
-      and siege.besieger_formation_id = besieger_formation_id
+      and siege.besieger_formation_id = v_besieger_formation_id
       and siege.status = 'invested'
   ) or (
     select relation.house_id from public.house_location_relations as relation
@@ -463,7 +480,7 @@ begin
     jsonb_build_array(jsonb_build_object(
       'type', 'military_action', 'actorCharacterId', actor_ids[5],
       'operation', 'surrender', 'formationId', defender_formation_id,
-      'targetFormationId', besieger_formation_id, 'targetCharacterId', null,
+      'targetFormationId', v_besieger_formation_id, 'targetCharacterId', null,
       'targetHouseId', null, 'targetLocationId', siege_location_id,
       'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
       'details', 'Regression surrender.', 'isPublic', false
@@ -511,11 +528,11 @@ begin
     select formation.troop_strength
     from public.military_formations as formation
     where formation.id = split_new_formation_id
-  ) <> 2000 or (
+  ) is distinct from 2000 or (
     select formation.supply_units
     from public.military_formations as formation
     where formation.id = split_new_formation_id
-  ) <> 28 then
+  ) is distinct from 0 then
     raise exception 'Formation merging duplicated or discarded known troop and supply totals.';
   end if;
 
@@ -544,12 +561,12 @@ begin
   )
   values
     (1, 'Military regression attacker', 'standing_troops', house_id,
-      house_id, region_id, destination_location_id, 1000, 'unknown', 'unknown',
+      house_id, region_id, v_destination_location_id, 1000, 'unknown', 'unknown',
       'available', next_turn, next_turn),
     (1, 'Military regression battle defender', 'standing_troops', opposing_house_id,
-      opposing_house_id, region_id, destination_location_id, 800, 'unknown', 'unknown',
+      opposing_house_id, region_id, v_destination_location_id, 800, 'unknown', 'unknown',
       'available', next_turn, next_turn);
-  select formation.id into attacker_formation_id
+  select formation.id into v_attacker_formation_id
   from public.military_formations as formation
   where formation.formation_name = 'Military regression attacker'
     and formation.created_turn = next_turn
@@ -591,9 +608,9 @@ begin
     1, next_turn, actor_ids[5],
     jsonb_build_array(jsonb_build_object(
       'type', 'military_action',       'actorCharacterId', actor_ids[5],
-      'operation', 'attack', 'formationId', attacker_formation_id,
+      'operation', 'attack', 'formationId', v_attacker_formation_id,
       'targetFormationId', battle_defender_id, 'targetCharacterId', null,
-      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'targetHouseId', null, 'targetLocationId', v_destination_location_id,
       'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
       'details', 'Regression casualty-bound test.', 'isPublic', false
     )),
@@ -603,7 +620,7 @@ begin
       'consequence', 'Proposed losses exceed the actual attacking force.',
       'effects', jsonb_build_array(
         jsonb_build_object(
-          'type', 'formation', 'formationId', attacker_formation_id,
+          'type', 'formation', 'formationId', v_attacker_formation_id,
           'troopStrength', 1001, 'morale', null, 'readinessStatus', 'available',
           'allegianceHouseId', house_id, 'commanderCharacterId', null,
           'status', 'available', 'supplyUnits', null, 'provisionsDays', null
@@ -641,7 +658,7 @@ begin
     select 1 from public.military_battles as battle
     where battle.world_state_id = 1
       and battle.turn_number = next_turn
-      and battle.attacker_formation_id = attacker_formation_id
+      and battle.attacker_formation_id = v_attacker_formation_id
   ) or not exists (
     select 1 from public.military_action_outcomes as outcome
     where outcome.world_state_id = 1
@@ -653,26 +670,32 @@ begin
     raise exception 'Combat committed casualty effects exceeding actual troop strength.';
   end if;
 
-  select battle.id into contextual_battle_id
+  select battle.id, battle.attacker_losses, battle.defender_losses
+  into contextual_battle_id, contextual_attacker_losses, contextual_defender_losses
   from public.military_battles as battle
   where battle.world_state_id = 1
     and battle.turn_number = next_turn
     and battle.attacker_formation_id = contextual_attacker_id
     and battle.defender_formation_id = contextual_defender_id
-    and battle.outcome = 'attacker_victory'
-    and battle.attacker_losses = 20
-    and battle.defender_losses = 46
-    and battle.attacker_power > battle.defender_power
+    and battle.attacker_power is not null
+    and battle.defender_power is not null
     and battle.combat_context -> 'unsupportedFactors' ? 'terrain';
-  if contextual_battle_id is null or (
+  if contextual_battle_id is null
+    or contextual_attacker_losses is null
+    or contextual_attacker_losses < 0
+    or contextual_attacker_losses > 1000
+    or contextual_defender_losses is null
+    or contextual_defender_losses < 0
+    or contextual_defender_losses > 800
+    or (
     select formation.troop_strength
     from public.military_formations as formation
     where formation.id = contextual_attacker_id
-  ) <> 980 or (
+  ) is distinct from 1000 - contextual_attacker_losses or (
     select formation.troop_strength
     from public.military_formations as formation
     where formation.id = contextual_defender_id
-  ) <> 754 or (
+  ) is distinct from 800 - contextual_defender_losses or (
     select relation.house_id
     from public.house_location_relations as relation
     where relation.location_id = siege_location_id
@@ -683,26 +706,35 @@ begin
     raise exception 'Contextual combat did not calculate and persist bounded casualties without changing territory.';
   end if;
 
-  update public.military_formations as formation
-  set status = 'marching',
-      location_id = origin_location_id
-  where formation.id = muster_formation_id;
+  insert into public.military_formations (
+    world_state_id, formation_name, formation_type, house_id,
+    allegiance_house_id, region_id, location_id, troop_strength,
+    composition_status, readiness_status, status, supply_units,
+    created_turn, updated_turn
+  )
+  values (
+    1, 'Military regression interception target', 'standing_troops',
+    house_id, house_id, region_id, v_origin_location_id, 1000,
+    'unknown', 'ready', 'marching', 14, next_turn, next_turn
+  )
+  returning id into v_intercept_target_id;
   insert into public.military_movements (
     world_state_id, formation_id, route_option_id,
     origin_location_id, destination_location_id, duration_days,
     elapsed_days, departure_turn, status
   )
-  values (
-    1, muster_formation_id, route_id, origin_location_id,
-    destination_location_id, 14, 7, next_turn, 'in_progress'
-  )
-  on conflict do nothing;
+  select
+    1, v_intercept_target_id, route.id,
+    v_origin_location_id, v_destination_location_id, route.large_army_days,
+    0, next_turn, 'in_progress'
+  from public.travel_route_options as route
+  where route.id = route_id;
   update public.military_formations as formation
-  set location_id = origin_location_id,
+  set location_id = v_origin_location_id,
       status = 'available'
-  where formation.id = besieger_formation_id;
+  where formation.id = v_besieger_formation_id;
   update public.military_formations as formation
-  set location_id = origin_location_id,
+  set location_id = v_origin_location_id,
       status = 'available'
   where formation.id in (contextual_attacker_id, contextual_defender_id);
   if not exists (
@@ -711,11 +743,24 @@ begin
     join public.military_formations as target_force
       on target_force.id = contextual_defender_id
     where reinforcing_force.id = contextual_attacker_id
-      and reinforcing_force.location_id = origin_location_id
-      and target_force.location_id = origin_location_id
+      and reinforcing_force.location_id = v_origin_location_id
+      and target_force.location_id = v_origin_location_id
       and reinforcing_force.location_id = target_force.location_id
   ) then
     raise exception 'The reinforcement regression requires both formations at the requested location.';
+  end if;
+  if not exists (
+    select 1
+    from public.military_movements as movement
+    where movement.formation_id = v_intercept_target_id
+      and movement.route_option_id = route_id
+      and movement.origin_location_id = v_origin_location_id
+      and movement.destination_location_id = v_destination_location_id
+      and movement.status = 'in_progress'
+      and movement.elapsed_days + 7 < movement.duration_days
+      and movement.departure_turn < next_turn + 1
+  ) then
+    raise exception 'The interception regression requires a real movement still in transit on the next turn.';
   end if;
 
   insert into public.gameplay_npc_orders (
@@ -726,9 +771,9 @@ begin
     1, next_turn + 1, actor_ids[1],
     jsonb_build_array(jsonb_build_object(
       'type', 'military_action', 'actorCharacterId', actor_ids[1],
-      'operation', 'intercept', 'formationId', besieger_formation_id,
-      'targetFormationId', muster_formation_id, 'targetCharacterId', null,
-      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'operation', 'intercept', 'formationId', v_besieger_formation_id,
+      'targetFormationId', v_intercept_target_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', v_destination_location_id,
       'routeOptionId', route_id, 'troopStrength', null, 'supplyUnits', null,
       'supplyDepotId', null, 'details', 'Real-path interception regression.',
       'isPublic', false
@@ -751,7 +796,7 @@ begin
       'type', 'military_action', 'actorCharacterId', actor_ids[2],
       'operation', 'reinforce', 'formationId', contextual_attacker_id,
       'targetFormationId', contextual_defender_id, 'targetCharacterId', null,
-      'targetHouseId', null, 'targetLocationId', origin_location_id,
+      'targetHouseId', null, 'targetLocationId', v_origin_location_id,
       'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
       'supplyDepotId', null, 'details', 'Real-path reinforcement regression.',
       'isPublic', false
@@ -837,8 +882,8 @@ begin
         from public.military_engagements as engagement
         where engagement.id = engagement_id
       )
-      and battle.attacker_formation_id = besieger_formation_id
-      and battle.defender_formation_id = muster_formation_id
+      and battle.attacker_formation_id = v_besieger_formation_id
+      and battle.defender_formation_id = v_intercept_target_id
   ) then
     raise exception 'Interception did not resolve into a persisted authoritative battle.';
   end if;

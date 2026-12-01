@@ -1181,7 +1181,11 @@ begin
       where change.value #>> '{target,type}' = 'character'
         and change.value #>> '{target,id}' = actor_id::text;
     elsif original_action ->> 'type' = 'political_action' then
-      select political.execution_status, political.consequence, political.state_changes
+      select
+        political.execution_status,
+        political.consequence,
+        political.authority_status,
+        political.state_changes
       into political_outcome
       from public.political_action_outcomes as political
       where political.world_state_id = 1

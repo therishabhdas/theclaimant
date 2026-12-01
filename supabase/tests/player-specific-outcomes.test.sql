@@ -186,7 +186,7 @@ begin
     and turn_number = turn_to_resolve
     and actor_character_id = player_character;
   if not found then
-    raise exception 'The player's action outcome was not persisted.';
+    raise exception 'The player''s action outcome was not persisted.';
   end if;
   if outcome.original_order ->> 'type' <> 'political_action'
     or outcome.decision_status <> 'accepted'
