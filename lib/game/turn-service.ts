@@ -20,6 +20,7 @@ import {
   type EnginePoliticalPosition,
   type EngineJourney,
   type EngineMilitaryFormation,
+  type EngineMilitarySupplyDepot,
   type EngineMusterOrder,
   type EngineRoute,
   type EngineSnapshot,
@@ -162,6 +163,20 @@ function nullableNumberField(row: DatabaseRow, key: string, context: string) {
   return value;
 }
 
+function nullableNumericField(row: DatabaseRow, key: string, context: string) {
+  const value = row[key];
+  if (value === null) return null;
+  const parsed = typeof value === "number"
+    ? value
+    : typeof value === "string" && value.trim() !== ""
+      ? Number(value)
+      : Number.NaN;
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`The ${context} record has an invalid ${key}.`);
+  }
+  return parsed;
+}
+
 function stringField(row: DatabaseRow, key: string, context: string): string {
   const value = row[key];
   if (typeof value !== "string") {
@@ -195,7 +210,7 @@ async function loadEngineSnapshot(
   const [assignmentRows, stateRows, characterRows, assignments, houses, routeRows,
     routeLegRows, edgeRows, journeyRows, participantRows, estimateRows, ruleRows, musterRows, diplomacyRows,
     warRows, warParticipantRows, locationRows, politicalPositionRows,
-    politicalDelegationRows, militaryFormationRows] = await Promise.all([
+    politicalDelegationRows, militaryFormationRows, militarySupplyDepotRows] = await Promise.all([
     userId === null
       ? Promise.resolve([])
       : readRows(
@@ -215,7 +230,12 @@ async function loadEngineSnapshot(
       client.from("user_character_assignments").select("character_id"),
       "character assignments",
     ),
-    readRows(client.from("houses").select("id, region_id"), "houses"),
+    readRows(
+      client.from("houses").select(
+        "id, region_id, treasury_amount, treasury_is_estimate",
+      ),
+      "houses",
+    ),
     readRows(
       client.from("travel_route_options")
         .select("id, origin_location_id, destination_location_id, catalog_status, mounted_party_days, foot_party_days, large_army_days"),
@@ -285,8 +305,13 @@ async function loadEngineSnapshot(
     ),
     readRows(
       client.from("military_formations")
-        .select("id, allegiance_house_id, troop_strength, location_id, status, supply_units"),
+        .select("id, allegiance_house_id, troop_strength, location_id, status, supply_units, supply_capacity_units, supply_status"),
       "military formations",
+    ),
+    readRows(
+      client.from("military_supply_depots")
+        .select("id, house_id, location_id, supply_units"),
+      "military supply depots",
     ),
   ]);
 
@@ -498,8 +523,27 @@ async function loadEngineSnapshot(
       locationId: nullableNumberField(row, "location_id", "military formation"),
       status: status as EngineMilitaryFormation["status"],
       supplyUnits: nullableNumberField(row, "supply_units", "military formation"),
+      supplyCapacityUnits: nullableNumberField(
+        row,
+        "supply_capacity_units",
+        "military formation",
+      ),
+      supplyStatus: (() => {
+        const supplyStatus = stringField(row, "supply_status", "military formation");
+        if (!["supplied", "short", "unknown"].includes(supplyStatus)) {
+          throw new Error("A military formation has an unsupported supply status.");
+        }
+        return supplyStatus as EngineMilitaryFormation["supplyStatus"];
+      })(),
     };
   });
+  const militarySupplyDepots: EngineMilitarySupplyDepot[] =
+    militarySupplyDepotRows.map((row) => ({
+      id: numberField(row, "id", "military supply depot"),
+      houseId: numberField(row, "house_id", "military supply depot"),
+      locationId: numberField(row, "location_id", "military supply depot"),
+      supplyUnits: numberField(row, "supply_units", "military supply depot"),
+    }));
 
   const state = stateRows[0];
   const snapshot: EngineSnapshot = {
@@ -510,6 +554,8 @@ async function loadEngineSnapshot(
     houses: houses.map((row) => ({
       id: numberField(row, "id", "house"),
       regionId: nullableNumberField(row, "region_id", "house"),
+      treasuryAmount: nullableNumericField(row, "treasury_amount", "house"),
+      treasuryIsEstimate: nullableBooleanField(row, "treasury_is_estimate", "house") ?? false,
     })),
     routes,
     journeys,
@@ -550,6 +596,7 @@ async function loadEngineSnapshot(
     politicalPositions,
     politicalDelegations,
     militaryFormations,
+    militarySupplyDepots,
   };
   return { snapshot, characterId };
 }

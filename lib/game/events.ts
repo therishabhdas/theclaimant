@@ -285,6 +285,11 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     politicalDetentions,
     characterPoliticalInfluence,
     militaryFormations,
+    militarySupplyDepots,
+    militarySupplyTransactions,
+    militaryLogisticsEvents,
+    militaryLogisticsRules,
+    militaryCombatRules,
     militaryMovements,
     militaryBattles,
     militarySieges,
@@ -392,8 +397,30 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
       "military formations",
     ),
     readRows(
+      supabase.from("military_supply_depots").select("*"),
+      "military supply depots",
+    ),
+    readRows(
+      supabase.from("military_supply_transactions").select("*")
+        .order("created_at", { ascending: false }).limit(100),
+      "recent military supply transactions",
+    ),
+    readRows(
+      supabase.from("military_logistics_events").select("*")
+        .order("created_at", { ascending: false }).limit(100),
+      "recent military logistics events",
+    ),
+    readRows(
+      supabase.from("military_logistics_rules").select("*"),
+      "military logistics rules",
+    ),
+    readRows(
+      supabase.from("military_combat_rules").select("*"),
+      "military combat rules",
+    ),
+    readRows(
       supabase.from("military_movements").select("*")
-        .eq("status", "in_progress"),
+        .in("status", ["in_progress", "delayed"]),
       "military movements",
     ),
     readRows(
@@ -509,6 +536,11 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     politicalDetentions,
     characterPoliticalInfluence,
     militaryFormations,
+    militarySupplyDepots,
+    militarySupplyTransactions,
+    militaryLogisticsEvents,
+    militaryLogisticsRules,
+    militaryCombatRules,
     militaryMovements,
     militaryBattles,
     militarySieges,

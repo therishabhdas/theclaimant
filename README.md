@@ -188,23 +188,50 @@ known large-army routes, co-location, available supplies, and actual siege
 records. A march does not move an army until its route duration elapses, battle
 losses cannot exceed current strength, and military territorial control changes
 only after a validated surrender. This version does not simulate unsupported
-weather, terrain, equipment, garrison strength, automatic supply attrition,
-interception, or battle-driven occupation; it leaves those circumstances
-unknown rather than fabricating them.
+weather, terrain, equipment, or canonical garrison strength; it leaves those
+circumstances unknown rather than fabricating them.
 
 The military migration adds formations and movement, commander and allegiance
 changes, splitting and merging, combat, siege investment and lifting, surrender,
-disbandment, and transfers of known supplies. Existing character-scoped prompts
-show public formations plus formations commanded by, or mustered by, the acting
-character; the master turn resolver receives the authoritative state.
+disbandment, transfers of known supplies, and database-backed supply depots.
+Known carried provisions are consumed weekly. Shortages cause recorded attrition
+and morale loss and can delay movement; procurement debits a recorded,
+non-estimated house treasury, and resupply transfers stock from an existing
+co-located source. Supply-line disruption, automatic depot replenishment, and
+convoy logistics are not implemented.
+
+Combat is database-committed from recorded strength, morale, readiness, supply,
+commander presence, and recorded territorial control. Its seeded deterministic
+factors are gameplay assumptions, not canonical military facts; it is not yet a
+full contextual adjudicator and does not model tactical decisions, terrain,
+weather, equipment, intelligence, casualties beyond the current formula,
+retreat, captures, surrender in field combat, or controlled uncertainty.
+Sieges persist investment, duration, lifting, and surrender records, but do not
+yet simulate containment, defender provisions or attrition, breaches, negotiated
+terms, relief operations, or a progression toward capture. Assault orders use
+the current combat resolver and do not simulate breach mechanics.
+
+Interception during army movement and arrival-timed reinforcements are not
+implemented. Battles do not automatically change territorial control; only the
+existing validated siege-surrender path transfers it. Formation recruitment from
+completed musters, splitting, merging, known-supply transfers, and disbandment
+are persisted, but the system does not yet model a full recruitment economy or
+preserve unknown composition as known information. These gaps mean the military
+simulation is not yet a complete implementation of the PR5 remediation
+acceptance criteria.
+
+Existing character-scoped prompts show public formations plus formations
+commanded by, or mustered by, the acting character; the master turn resolver
+receives the authoritative state.
 The diagnostics inspector includes the formation, movement, battle, siege,
 history, and outcome tables. Run the focused engine suite with
 `npm run test:game`; SQL migrations should be applied in a disposable Supabase
 project before deployment. The rollback-only
 [`supabase/tests/military-simulation.test.sql`](./supabase/tests/military-simulation.test.sql)
 regression exercises completed muster conversion, non-teleporting movement,
-simultaneous formation conflicts, casualty bounds, siege investment without
-control transfer, and control history after surrender.
+simultaneous formation conflicts, supply consumption and shortage attrition,
+treasury-funded procurement, database-derived combat and casualty bounds,
+siege investment without control transfer, and control history after surrender.
 
 The scripts create the workbook-backed route graph, linked route alternatives
 and legs, waypoint and source records, travel assumptions, and campaign

@@ -246,6 +246,9 @@ export async function loadGroqCharacterPrompts(
     politicalInfluence,
     musterOrders,
     militaryFormations,
+    militarySupplyDepots,
+    militaryLogisticsRules,
+    militaryCombatRules,
     militaryMovements,
     militarySieges,
   ] = await Promise.all([
@@ -260,7 +263,7 @@ export async function loadGroqCharacterPrompts(
     ), "world regions"),
     readRows(client.from("houses").select(
       "id, name, region_id, liege_house_id, seat_name, house_words, opening_head, " +
-      "opening_summary, current_summary, treasury_amount, army_size",
+      "opening_summary, current_summary, treasury_amount, treasury_is_estimate, army_size",
     ), "houses"),
     readRows(client.from("house_location_relations").select(
       "house_id, location_id, relation_type",
@@ -353,13 +356,18 @@ export async function loadGroqCharacterPrompts(
       "id, source_muster_order_id, formation_name, formation_type, house_id, allegiance_house_id, " +
       "commander_character_id, region_id, location_id, troop_strength, composition, " +
       "composition_status, morale, readiness_status, status, supply_units, " +
-      "provisions_days, is_public",
+      "supply_capacity_units, supply_status, supply_shortage_days, provisions_days, is_public",
     ).in("status", ["available", "marching", "engaged", "besieging", "retreating", "surrendered"]),
     "military formations"),
+    readRows(client.from("military_supply_depots").select(
+      "id, house_id, location_id, supply_units, is_public, source_note",
+    ), "military supply depots"),
+    readRows(client.from("military_logistics_rules").select("*"), "military logistics rules"),
+    readRows(client.from("military_combat_rules").select("*"), "military combat rules"),
     readRows(client.from("military_movements").select(
       "id, formation_id, origin_location_id, destination_location_id, duration_days, " +
       "elapsed_days, departure_turn, status",
-    ).eq("status", "in_progress"), "military movements"),
+    ).in("status", ["in_progress", "delayed"]), "military movements"),
     readRows(client.from("military_sieges").select(
       "id, location_id, besieger_formation_id, defender_house_id, status, " +
       "turns_invested, supply_status, progress, started_turn",
@@ -399,6 +407,9 @@ export async function loadGroqCharacterPrompts(
   const politicalInfluenceRows = politicalInfluence;
   const musterOrderRows = musterOrders;
   const militaryFormationRows = militaryFormations;
+  const militarySupplyDepotRows = militarySupplyDepots;
+  const militaryLogisticsRuleRows = militaryLogisticsRules;
+  const militaryCombatRuleRows = militaryCombatRules;
   const militaryMovementRows = militaryMovements;
   const militarySiegeRows = militarySieges;
   const actorKnowsFormation = (formation: Row, characterId: number) =>
@@ -765,6 +776,7 @@ export async function loadGroqCharacterPrompts(
         ...pick(formation, [
           "id", "formation_name", "formation_type", "troop_strength", "composition",
           "composition_status", "morale", "readiness_status", "status", "supply_units",
+          "supply_capacity_units", "supply_status", "supply_shortage_days",
           "provisions_days",
         ]),
         house: houseNameById.get(numberField(formation, "house_id") ?? -1) ?? null,
@@ -784,8 +796,14 @@ export async function loadGroqCharacterPrompts(
           numberField(siege, "besieger_formation_id") === numberField(formation, "id"),
         ) ?? null,
       })),
+      militarySupplyDepots: militarySupplyDepotRows.filter((depot) =>
+        depot.is_public === true ||
+        numberField(depot, "house_id") === houseId,
+      ),
+      militaryLogisticsRules: militaryLogisticsRuleRows,
+      militaryCombatRules: militaryCombatRuleRows,
       currentHouseResources: actorHouse
-        ? pick(actorHouse, ["treasury_amount", "army_size"])
+        ? pick(actorHouse, ["treasury_amount", "treasury_is_estimate", "army_size"])
         : null,
       liegeHouse: houseNameById.get(
         numberField(actorHouse ?? {}, "liege_house_id") ?? -1,

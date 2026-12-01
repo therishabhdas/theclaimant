@@ -48,8 +48,14 @@ create table if not exists public.military_formations (
       'surrendered', 'disbanded', 'destroyed'
     )),
   supply_units integer check (supply_units is null or supply_units >= 0),
-  provisions_days numeric(7, 2)
-    check (provisions_days is null or provisions_days between 0 and 365),
+  supply_capacity_units integer not null default 0
+    check (supply_capacity_units >= 0),
+  supply_status text not null default 'unknown'
+    check (supply_status in ('supplied', 'short', 'unknown')),
+  supply_shortage_days integer not null default 0
+    check (supply_shortage_days >= 0),
+  provisions_days numeric(12, 2)
+    check (provisions_days is null or provisions_days >= 0),
   is_public boolean not null default false,
   source_event_id bigint references public.game_events(id) on delete set null,
   created_turn integer not null default 0 check (created_turn >= 0),
@@ -58,10 +64,194 @@ create table if not exists public.military_formations (
   updated_at timestamptz not null default now()
 );
 
+alter table public.military_formations
+  add column if not exists supply_capacity_units integer not null default 0
+    check (supply_capacity_units >= 0),
+  add column if not exists supply_status text not null default 'unknown'
+    check (supply_status in ('supplied', 'short', 'unknown')),
+  add column if not exists supply_shortage_days integer not null default 0
+    check (supply_shortage_days >= 0);
+
+alter table public.military_formations
+  alter column provisions_days type numeric(12, 2);
+
+alter table public.military_formations
+  drop constraint if exists military_formations_provisions_days_check;
+alter table public.military_formations
+  add constraint military_formations_provisions_days_check
+  check (provisions_days is null or provisions_days >= 0);
+
+create table if not exists public.military_logistics_rules (
+  world_state_id smallint primary key
+    references public.world_state(id) on delete restrict,
+  supply_units_per_thousand_troops_per_day numeric(8, 4) not null
+    check (supply_units_per_thousand_troops_per_day > 0),
+  carrying_capacity_days smallint not null
+    check (carrying_capacity_days > 0),
+  treasury_units_per_supply_unit numeric(12, 4) not null
+    check (treasury_units_per_supply_unit > 0),
+  shortage_attrition_per_day numeric(6, 5) not null
+    check (shortage_attrition_per_day between 0 and 1),
+  shortage_morale_loss_per_day numeric(5, 2) not null
+    check (shortage_morale_loss_per_day between 0 and 100),
+  source_note text not null,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.military_logistics_rules (
+  world_state_id, supply_units_per_thousand_troops_per_day,
+  carrying_capacity_days, treasury_units_per_supply_unit,
+  shortage_attrition_per_day, shortage_morale_loss_per_day, source_note
+)
+values (
+  1, 1, 14, 1, 0.01, 5,
+  'Gameplay assumptions, not canonical facts. One supply unit provisions one thousand troops for one day; procurement spends one recorded house-treasury unit per supply unit.'
+)
+on conflict (world_state_id) do nothing;
+
+create table if not exists public.military_combat_rules (
+  world_state_id smallint primary key
+    references public.world_state(id) on delete restrict,
+  commander_factor numeric(5, 3) not null check (commander_factor >= 1),
+  controlled_location_defense_factor numeric(5, 3) not null
+    check (controlled_location_defense_factor >= 1),
+  ready_factor numeric(5, 3) not null check (ready_factor > 0),
+  exhausted_factor numeric(5, 3) not null check (exhausted_factor > 0),
+  shortage_factor numeric(5, 3) not null check (shortage_factor > 0),
+  victory_margin numeric(5, 3) not null check (victory_margin > 1),
+  base_casualty_fraction numeric(6, 5) not null
+    check (base_casualty_fraction between 0 and 1),
+  differential_casualty_fraction numeric(6, 5) not null
+    check (differential_casualty_fraction between 0 and 1),
+  maximum_casualty_fraction numeric(6, 5) not null
+    check (maximum_casualty_fraction between 0 and 1),
+  winner_morale_loss numeric(5, 2) not null check (winner_morale_loss between 0 and 100),
+  loser_morale_loss numeric(5, 2) not null check (loser_morale_loss between 0 and 100),
+  stalemate_morale_loss numeric(5, 2) not null check (stalemate_morale_loss between 0 and 100),
+  source_note text not null,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.military_combat_rules (
+  world_state_id, commander_factor, controlled_location_defense_factor,
+  ready_factor, exhausted_factor, shortage_factor, victory_margin,
+  base_casualty_fraction, differential_casualty_fraction,
+  maximum_casualty_fraction, winner_morale_loss, loser_morale_loss,
+  stalemate_morale_loss, source_note
+)
+values (
+  1, 1.1, 1.15, 1.1, 0.7, 0.65, 1.15,
+  0.02, 0.12, 0.2, 5, 15, 8,
+  'Gameplay assumptions, not canonical facts. Terrain, weather, equipment, tactical skill, and unit-type effects remain unknown unless separately recorded.'
+)
+on conflict (world_state_id) do nothing;
+
+create table if not exists public.military_supply_depots (
+  id bigint generated always as identity primary key,
+  world_state_id smallint not null default 1
+    references public.world_state(id) on delete restrict,
+  house_id bigint not null references public.houses(id) on delete restrict,
+  location_id smallint not null
+    references public.playable_locations(id) on delete restrict,
+  supply_units integer not null default 0 check (supply_units >= 0),
+  is_public boolean not null default false,
+  source_note text not null,
+  updated_turn integer not null default 0 check (updated_turn >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (world_state_id, house_id, location_id)
+);
+
+create table if not exists public.military_supply_transactions (
+  id bigint generated always as identity primary key,
+  world_state_id smallint not null default 1
+    references public.world_state(id) on delete restrict,
+  turn_number integer not null check (turn_number >= 0),
+  actor_character_id integer
+    references public.playable_characters(id) on delete set null,
+  transaction_type text not null check (
+    transaction_type in (
+      'procurement', 'depot_to_formation', 'formation_to_formation',
+      'formation_to_depot'
+    )
+  ),
+  source_depot_id bigint
+    references public.military_supply_depots(id) on delete restrict,
+  source_formation_id bigint
+    references public.military_formations(id) on delete restrict,
+  target_depot_id bigint
+    references public.military_supply_depots(id) on delete restrict,
+  target_formation_id bigint
+    references public.military_formations(id) on delete restrict,
+  supply_units integer not null check (supply_units > 0),
+  treasury_cost numeric(18, 4),
+  previous_state jsonb not null check (jsonb_typeof(previous_state) = 'array'),
+  resulting_state jsonb not null check (jsonb_typeof(resulting_state) = 'array'),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.military_logistics_events (
+  id bigint generated always as identity primary key,
+  world_state_id smallint not null default 1
+    references public.world_state(id) on delete restrict,
+  turn_number integer not null check (turn_number > 0),
+  formation_id bigint not null
+    references public.military_formations(id) on delete restrict,
+  supply_consumed numeric(12, 4) check (supply_consumed is null or supply_consumed >= 0),
+  shortage_days smallint check (shortage_days is null or shortage_days between 0 and 7),
+  supply_status text not null check (supply_status in ('supplied', 'short', 'unknown')),
+  casualties integer not null check (casualties >= 0),
+  previous_state jsonb not null check (jsonb_typeof(previous_state) = 'object'),
+  resulting_state jsonb not null check (jsonb_typeof(resulting_state) = 'object'),
+  created_at timestamptz not null default now(),
+  unique (world_state_id, turn_number, formation_id)
+);
+
+update public.military_formations as formation
+set supply_capacity_units = greatest(
+  coalesce(formation.supply_units, 0),
+  ceil(formation.troop_strength::numeric / 1000) * rules.carrying_capacity_days
+)
+from public.military_logistics_rules as rules
+where formation.world_state_id = rules.world_state_id
+  and formation.supply_capacity_units = 0
+  and formation.troop_strength > 0;
+
+update public.military_formations as formation
+set provisions_days = case
+  when formation.supply_units is null or formation.troop_strength = 0 then null
+  else round(
+    formation.supply_units::numeric
+      / (
+        ceil(formation.troop_strength::numeric / 1000)
+        * rules.supply_units_per_thousand_troops_per_day
+      ),
+    2
+  )
+end
+from public.military_logistics_rules as rules
+where formation.world_state_id = rules.world_state_id;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'military_formations_supply_capacity_check'
+      and conrelid = 'public.military_formations'::regclass
+  ) then
+    alter table public.military_formations
+      add constraint military_formations_supply_capacity_check
+      check (supply_units is null or supply_units <= supply_capacity_units);
+  end if;
+end
+$$;
+
 create index if not exists military_formations_house_status_idx
   on public.military_formations (allegiance_house_id, status);
 create index if not exists military_formations_location_status_idx
   on public.military_formations (location_id, status);
+create index if not exists military_supply_depots_location_idx
+  on public.military_supply_depots (location_id, house_id);
 
 create table if not exists public.military_movements (
   id bigint generated always as identity primary key,
@@ -80,7 +270,9 @@ create table if not exists public.military_movements (
   departure_turn integer not null check (departure_turn > 0),
   arrival_turn integer,
   status text not null default 'in_progress'
-    check (status in ('in_progress', 'arrived', 'intercepted', 'abandoned', 'cancelled')),
+    check (status in (
+      'in_progress', 'delayed', 'arrived', 'intercepted', 'abandoned', 'cancelled'
+    )),
   state_note text,
   source_event_id bigint references public.game_events(id) on delete set null,
   created_at timestamptz not null default now(),
@@ -89,9 +281,18 @@ create table if not exists public.military_movements (
   check (arrival_turn is null or arrival_turn >= departure_turn)
 );
 
-create unique index if not exists military_movements_one_active_per_formation_uidx
+alter table public.military_movements
+  drop constraint if exists military_movements_status_check;
+alter table public.military_movements
+  add constraint military_movements_status_check
+  check (status in (
+    'in_progress', 'delayed', 'arrived', 'intercepted', 'abandoned', 'cancelled'
+  ));
+
+drop index if exists public.military_movements_one_active_per_formation_uidx;
+create unique index military_movements_one_active_per_formation_uidx
   on public.military_movements (formation_id)
-  where status = 'in_progress';
+  where status in ('in_progress', 'delayed');
 
 create table if not exists public.military_battles (
   id bigint generated always as identity primary key,
@@ -106,9 +307,17 @@ create table if not exists public.military_battles (
     references public.military_formations(id) on delete restrict,
   battle_type text not null check (battle_type in ('field', 'assault')),
   outcome text not null
-    check (outcome in ('attacker_broken', 'defender_broken', 'inconclusive')),
+    check (outcome in (
+      'attacker_victory', 'defender_victory', 'stalemate',
+      'attacker_retreat', 'defender_retreat', 'mutual_retreat',
+      'surrender', 'inconclusive'
+    )),
   attacker_losses integer not null check (attacker_losses >= 0),
   defender_losses integer not null check (defender_losses >= 0),
+  attacker_power numeric(18, 4) check (attacker_power is null or attacker_power >= 0),
+  defender_power numeric(18, 4) check (defender_power is null or defender_power >= 0),
+  combat_context jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(combat_context) = 'object'),
   state_changes jsonb not null default '[]'::jsonb
     check (jsonb_typeof(state_changes) = 'array'),
   source_event_id bigint references public.game_events(id) on delete set null,
@@ -116,6 +325,23 @@ create table if not exists public.military_battles (
   unique (world_state_id, turn_number, attacker_formation_id, defender_formation_id),
   check (attacker_formation_id <> defender_formation_id)
 );
+
+alter table public.military_battles
+  add column if not exists attacker_power numeric(18, 4)
+    check (attacker_power is null or attacker_power >= 0),
+  add column if not exists defender_power numeric(18, 4)
+    check (defender_power is null or defender_power >= 0),
+  add column if not exists combat_context jsonb not null default '{}'::jsonb
+    check (jsonb_typeof(combat_context) = 'object');
+alter table public.military_battles
+  drop constraint if exists military_battles_outcome_check;
+alter table public.military_battles
+  add constraint military_battles_outcome_check
+  check (outcome in (
+    'attacker_victory', 'defender_victory', 'stalemate',
+    'attacker_retreat', 'defender_retreat', 'mutual_retreat',
+    'surrender', 'inconclusive'
+  ));
 
 create table if not exists public.military_sieges (
   id bigint generated always as identity primary key,
@@ -147,6 +373,37 @@ create unique index if not exists military_sieges_one_invested_per_formation_uid
 create unique index if not exists military_sieges_one_invested_per_location_uidx
   on public.military_sieges (location_id)
   where status = 'invested';
+
+alter table public.military_sieges
+  add column if not exists defender_supply_units integer
+    check (defender_supply_units is null or defender_supply_units >= 0),
+  add column if not exists defender_supply_status text not null default 'unknown'
+    check (defender_supply_status in ('supplied', 'short', 'cut_off', 'unknown')),
+  add column if not exists breach_status text not null default 'unknown'
+    check (breach_status in ('none', 'breach', 'unknown')),
+  add column if not exists relief_formation_id bigint
+    references public.military_formations(id) on delete set null,
+  add column if not exists defense_morale numeric(5, 2)
+    check (defense_morale is null or defense_morale between 0 and 100);
+
+create table if not exists public.military_engagements (
+  id bigint generated always as identity primary key,
+  world_state_id smallint not null default 1
+    references public.world_state(id) on delete restrict,
+  turn_number integer not null check (turn_number > 0),
+  engagement_type text not null
+    check (engagement_type in ('interception', 'reinforcement', 'assault')),
+  location_id smallint not null
+    references public.playable_locations(id) on delete restrict,
+  first_formation_id bigint not null
+    references public.military_formations(id) on delete restrict,
+  second_formation_id bigint references public.military_formations(id) on delete restrict,
+  outcome text not null,
+  state_changes jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(state_changes) = 'array'),
+  source_event_id bigint references public.game_events(id) on delete set null,
+  created_at timestamptz not null default now()
+);
 
 create table if not exists public.military_formation_history (
   id bigint generated always as identity primary key,
@@ -236,6 +493,7 @@ set search_path = pg_catalog, public
 as $$
 declare
   formation_id bigint;
+  capacity_units integer;
 begin
   if new.status <> 'ready' or (
     tg_op = 'UPDATE' and old.status = 'ready'
@@ -249,17 +507,25 @@ begin
     return new;
   end if;
   perform set_config('app.military_actor_id', new.requested_by_character_id::text, true);
+  select ceil(new.force_size::numeric / 1000) * rules.carrying_capacity_days
+  into capacity_units
+  from public.military_logistics_rules as rules
+  where rules.world_state_id = new.world_state_id;
+  if capacity_units is null then
+    raise exception 'MILITARY_LOGISTICS_RULE_MISSING: No logistics rule exists for this world.';
+  end if;
   insert into public.military_formations (
     world_state_id, source_muster_order_id, formation_name, formation_type,
     house_id, allegiance_house_id, region_id, location_id, troop_strength,
     composition, composition_status, morale, readiness_status, status,
-    supply_units, provisions_days, is_public, created_turn, updated_turn
+    supply_units, supply_capacity_units, supply_status, provisions_days,
+    is_public, created_turn, updated_turn
   )
   values (
     new.world_state_id, new.id, 'Mustered force ' || new.id, 'levy',
     new.house_id, new.house_id, new.region_id, new.assembly_location_id,
     new.force_size, '{}'::jsonb, 'unknown', null, 'unknown', 'available',
-    null, null, false, new.created_turn, new.created_turn + 1
+    0, capacity_units, 'short', 0, false, new.created_turn, new.created_turn + 1
   )
   on conflict (source_muster_order_id) do nothing
   returning id into formation_id;
@@ -279,17 +545,154 @@ insert into public.military_formations (
   world_state_id, source_muster_order_id, formation_name, formation_type,
   house_id, allegiance_house_id, region_id, location_id, troop_strength,
   composition, composition_status, morale, readiness_status, status,
-  supply_units, provisions_days, is_public, created_turn, updated_turn
+  supply_units, supply_capacity_units, supply_status, provisions_days,
+  is_public, created_turn, updated_turn
 )
 select
   muster.world_state_id, muster.id, 'Mustered force ' || muster.id, 'levy',
   muster.house_id, muster.house_id, muster.region_id, muster.assembly_location_id,
   muster.force_size, '{}'::jsonb, 'unknown', null, 'unknown', 'available',
-  null, null, false, muster.created_turn, world.turn_number
+  0, ceil(muster.force_size::numeric / 1000) * rules.carrying_capacity_days,
+  'short', 0, false, muster.created_turn, world.turn_number
 from public.game_muster_orders as muster
 join public.world_state as world on world.id = muster.world_state_id
+join public.military_logistics_rules as rules
+  on rules.world_state_id = muster.world_state_id
 where muster.status = 'ready'
 on conflict (source_muster_order_id) do nothing;
+
+create or replace function public.sync_military_supply_projection()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  logistics_rules public.military_logistics_rules%rowtype;
+  daily_need numeric;
+begin
+  select * into logistics_rules
+  from public.military_logistics_rules as rules
+  where rules.world_state_id = new.world_state_id;
+  if not found then
+    raise exception 'MILITARY_LOGISTICS_RULE_MISSING: No logistics rule exists for this world.';
+  end if;
+  if new.supply_capacity_units = 0 and new.troop_strength > 0 then
+    new.supply_capacity_units :=
+      ceil(new.troop_strength::numeric / 1000)
+      * logistics_rules.carrying_capacity_days;
+  end if;
+  if new.supply_units is null or new.troop_strength = 0 then
+    new.provisions_days := null;
+    if new.supply_units is null then
+      new.supply_status := 'unknown';
+    end if;
+  else
+    daily_need :=
+      ceil(new.troop_strength::numeric / 1000)
+      * logistics_rules.supply_units_per_thousand_troops_per_day;
+    new.provisions_days := round(new.supply_units::numeric / daily_need, 2);
+    new.supply_status := case
+      when new.supply_units::numeric >= ceil(daily_need * 7) then 'supplied'
+      else 'short'
+    end;
+  end if;
+  if new.supply_units is not null
+    and new.supply_units > new.supply_capacity_units then
+    raise exception 'MILITARY_SUPPLY_CAPACITY_EXCEEDED: Formation % exceeds its carrying capacity.',
+      new.id;
+  end if;
+  return new;
+end
+$$;
+
+drop trigger if exists sync_military_supply_projection_trigger
+  on public.military_formations;
+create trigger sync_military_supply_projection_trigger
+before insert or update on public.military_formations
+for each row execute function public.sync_military_supply_projection();
+
+create or replace function public.military_composition_matches_strength(
+  p_composition jsonb,
+  p_strength integer
+)
+returns boolean
+language sql
+immutable
+set search_path = pg_catalog, public
+as $$
+  select jsonb_typeof(p_composition) = 'object'
+    and p_composition <> '{}'::jsonb
+    and coalesce((
+      select bool_and(item.value ~ '^[0-9]+$')
+        and sum(case
+          when item.value ~ '^[0-9]+$' then item.value::numeric
+          else null
+        end) = p_strength
+      from jsonb_each_text(p_composition) as item(key, value)
+    ), false)
+$$;
+
+create or replace function public.military_split_composition(
+  p_composition jsonb,
+  p_split_strength integer,
+  p_total_strength integer,
+  p_part text
+)
+returns jsonb
+language sql
+immutable
+set search_path = pg_catalog, public
+as $$
+  with components as (
+    select item.key,
+      item.value::integer as amount,
+      floor(item.value::numeric * p_split_strength / p_total_strength)::integer
+        as base_split,
+      row_number() over (order by item.key) as component_number
+    from jsonb_each_text(p_composition) as item(key, value)
+  ),
+  allocations as (
+    select component.*,
+      sum(component.base_split) over () as base_total
+    from components as component
+  )
+  select coalesce(jsonb_object_agg(
+    allocation.key,
+    case when p_part = 'split' then
+      allocation.base_split
+        + case when allocation.component_number = 1
+          then p_split_strength - allocation.base_total else 0 end
+    else
+      allocation.amount - allocation.base_split
+        - case when allocation.component_number = 1
+          then p_split_strength - allocation.base_total else 0 end
+    end
+  ), '{}'::jsonb)
+  from allocations as allocation
+  where p_part in ('split', 'remaining')
+$$;
+
+create or replace function public.military_merge_composition(
+  p_left jsonb,
+  p_right jsonb
+)
+returns jsonb
+language sql
+immutable
+set search_path = pg_catalog, public
+as $$
+  select coalesce(jsonb_object_agg(component.key, component.amount), '{}'::jsonb)
+  from (
+    select items.key, sum(items.value::integer)::integer as amount
+    from (
+      select key, value from jsonb_each_text(p_left)
+      union all
+      select key, value from jsonb_each_text(p_right)
+    ) as items(key, value)
+    group by items.key
+  ) as component
+$$;
 
 create or replace function public.resolve_military_actions_for_turn()
 returns trigger
@@ -303,6 +706,7 @@ declare
   actor_house_id bigint;
   formation public.military_formations%rowtype;
   target_formation public.military_formations%rowtype;
+  supply_depot public.military_supply_depots%rowtype;
   route public.travel_route_options%rowtype;
   effect_row record;
   attacker_effect jsonb;
@@ -326,11 +730,210 @@ declare
   target_house_id bigint;
   location_id bigint;
   actor_id integer;
+  logistics_rules public.military_logistics_rules%rowtype;
+  combat_rules public.military_combat_rules%rowtype;
+  logistics_force public.military_formations%rowtype;
+  daily_supply_need numeric;
+  weekly_supply_need numeric;
+  consumed_supply numeric;
+  shortage_days integer;
+  shortage_casualties integer;
+  logistics_previous_state jsonb;
+  logistics_resulting_state jsonb;
+  treasury_before numeric;
+  new_formation_id bigint;
+  split_supply_units integer;
+  merged_morale numeric;
+  merged_readiness text;
+  merged_composition jsonb;
+  merged_composition_status text;
+  attacker_power numeric;
+  defender_power numeric;
+  attacker_loss_fraction numeric;
+  defender_loss_fraction numeric;
+  attacker_result_strength integer;
+  defender_result_strength integer;
+  attacker_result_morale numeric;
+  defender_result_morale numeric;
+  combat_factors jsonb;
+  attacker_defends_location boolean;
+  defender_defends_location boolean;
 begin
   if new.turn_number <= old.turn_number then
     return new;
   end if;
   perform set_config('app.military_actor_id', '', true);
+  select * into logistics_rules
+  from public.military_logistics_rules as rules
+  where rules.world_state_id = new.id;
+  if not found then
+    raise exception 'MILITARY_LOGISTICS_RULE_MISSING: No logistics rule exists for this world.';
+  end if;
+  select * into combat_rules
+  from public.military_combat_rules as rules
+  where rules.world_state_id = new.id;
+  if not found then
+    raise exception 'MILITARY_COMBAT_RULE_MISSING: No combat rule exists for this world.';
+  end if;
+
+  for logistics_force in
+    select force.*
+    from public.military_formations as force
+    where force.world_state_id = new.id
+      and force.troop_strength > 0
+      and force.status not in ('surrendered', 'disbanded', 'destroyed')
+    order by force.id
+    for update
+  loop
+    logistics_previous_state := to_jsonb(logistics_force);
+    if logistics_force.supply_units is null then
+      consumed_supply := null;
+      shortage_days := null;
+      shortage_casualties := 0;
+      update public.military_formations as force
+      set supply_status = 'unknown',
+          supply_shortage_days = 0,
+          provisions_days = null,
+          updated_turn = new.turn_number,
+          updated_at = now()
+      where force.id = logistics_force.id;
+      update public.military_movements as movement
+      set status = 'delayed',
+          state_note = 'Movement is delayed because provisions are unknown.',
+          updated_at = now()
+      where movement.formation_id = logistics_force.id
+        and movement.status = 'in_progress';
+      update public.military_sieges as siege
+      set supply_status = 'unknown', updated_at = now()
+      where siege.besieger_formation_id = logistics_force.id
+        and siege.status = 'invested';
+    else
+      daily_supply_need :=
+        ceil(logistics_force.troop_strength::numeric / 1000)
+        * logistics_rules.supply_units_per_thousand_troops_per_day;
+      weekly_supply_need := ceil(daily_supply_need * 7);
+      if logistics_force.supply_units::numeric >= weekly_supply_need then
+        consumed_supply := weekly_supply_need;
+        shortage_days := 0;
+        shortage_casualties := 0;
+        update public.military_formations as force
+        set supply_units = (logistics_force.supply_units - weekly_supply_need)::integer,
+            supply_status = case
+              when logistics_force.supply_units::numeric - weekly_supply_need
+                >= weekly_supply_need then 'supplied'
+              else 'short'
+            end,
+            supply_shortage_days = 0,
+            readiness_status = case
+              when force.status = 'available' then 'ready'
+              else force.readiness_status
+            end,
+            updated_turn = new.turn_number,
+            updated_at = now()
+        where force.id = logistics_force.id;
+        update public.military_movements as movement
+        set status = 'in_progress',
+            state_note = null,
+            updated_at = now()
+        where movement.formation_id = logistics_force.id
+          and movement.status = 'delayed';
+        update public.military_sieges as siege
+        set supply_status = 'supplied', updated_at = now()
+        where siege.besieger_formation_id = logistics_force.id
+          and siege.status = 'invested';
+      else
+        shortage_days := greatest(
+          0,
+          least(
+            7,
+            7 - floor(logistics_force.supply_units::numeric / daily_supply_need)::integer
+          )
+        );
+        consumed_supply := logistics_force.supply_units;
+        shortage_casualties := least(
+          logistics_force.troop_strength,
+          ceil(
+            logistics_force.troop_strength::numeric
+            * logistics_rules.shortage_attrition_per_day
+            * shortage_days
+          )::integer
+        );
+        update public.military_formations as force
+        set supply_units = 0,
+            supply_status = 'short',
+            supply_shortage_days = shortage_days,
+            morale = case
+              when force.morale is null then null
+              else greatest(
+                0,
+                force.morale
+                  - logistics_rules.shortage_morale_loss_per_day * shortage_days
+              )
+            end,
+            troop_strength = force.troop_strength - shortage_casualties,
+            readiness_status = 'exhausted',
+            status = case
+              when force.troop_strength - shortage_casualties = 0 then 'destroyed'
+              else force.status
+            end,
+            updated_turn = new.turn_number,
+            updated_at = now()
+        where force.id = logistics_force.id;
+        update public.military_movements as movement
+        set status = case
+              when logistics_force.troop_strength - shortage_casualties = 0
+                then 'abandoned'
+              else 'delayed'
+            end,
+            state_note = case
+              when logistics_force.troop_strength - shortage_casualties = 0
+                then 'Movement ended because the formation was destroyed by attrition.'
+              else 'Movement is delayed by a provisions shortage.'
+            end,
+            updated_at = now()
+        where movement.formation_id = logistics_force.id
+          and movement.status = 'in_progress';
+        update public.military_sieges as siege
+        set supply_status = 'short', updated_at = now()
+        where siege.besieger_formation_id = logistics_force.id
+          and siege.status = 'invested';
+      end if;
+    end if;
+    select to_jsonb(force) into logistics_resulting_state
+    from public.military_formations as force
+    where force.id = logistics_force.id;
+    insert into public.military_logistics_events (
+      world_state_id, turn_number, formation_id, supply_consumed,
+      shortage_days, supply_status, casualties, previous_state, resulting_state
+    )
+    values (
+      new.id, new.turn_number, logistics_force.id, consumed_supply,
+      shortage_days,
+      case
+        when logistics_force.supply_units is null then 'unknown'
+        when shortage_days > 0 then 'short'
+        else 'supplied'
+      end,
+      shortage_casualties, logistics_previous_state, logistics_resulting_state
+    )
+    on conflict (world_state_id, turn_number, formation_id) do nothing;
+  end loop;
+  update public.military_sieges as siege
+  set turns_invested = siege.turns_invested + 1,
+      supply_status = case
+        when force.supply_units is null then 'unknown'
+        when force.supply_status = 'short' then 'short'
+        else 'supplied'
+      end,
+      status = case when force.status = 'destroyed' then 'lifted' else siege.status end,
+      ended_turn = case when force.status = 'destroyed'
+        then new.turn_number else siege.ended_turn end,
+      updated_at = now()
+  from public.military_formations as force
+  where siege.world_state_id = new.id
+    and siege.besieger_formation_id = force.id
+    and siege.status = 'invested'
+    and siege.started_turn < new.turn_number;
 
   -- Only movements that existed before this turn advance. A new march cannot
   -- arrive in the same resolution in which it was ordered.
@@ -482,6 +1085,47 @@ begin
             and peer.peer_action ->> 'targetLocationId' =
               order_row.action ->> 'targetLocationId'
           )
+          or (
+            peer.peer_action ->> 'operation' in ('resupply', 'procure_supplies')
+            and order_row.action ->> 'operation' in ('resupply', 'procure_supplies')
+            and peer.peer_action ->> 'supplyDepotId' is not null
+            and peer.peer_action ->> 'supplyDepotId' =
+              order_row.action ->> 'supplyDepotId'
+          )
+          or (
+            peer.peer_action ->> 'operation' = 'procure_supplies'
+            and order_row.action ->> 'operation' = 'procure_supplies'
+            and peer.peer_action ->> 'targetHouseId' =
+              order_row.action ->> 'targetHouseId'
+          )
+          or (
+            peer.peer_action ->> 'operation' = 'procure_supplies'
+            and order_row.action ->> 'operation' = 'resupply'
+            and peer.peer_action ->> 'targetHouseId' =
+              (select depot.house_id::text
+                from public.military_supply_depots as depot
+                where depot.id =
+                  (order_row.action ->> 'supplyDepotId')::bigint)
+            and peer.peer_action ->> 'targetLocationId' =
+              (select depot.location_id::text
+                from public.military_supply_depots as depot
+                where depot.id =
+                  (order_row.action ->> 'supplyDepotId')::bigint)
+          )
+          or (
+            peer.peer_action ->> 'operation' = 'resupply'
+            and order_row.action ->> 'operation' = 'procure_supplies'
+            and order_row.action ->> 'targetHouseId' =
+              (select depot.house_id::text
+                from public.military_supply_depots as depot
+                where depot.id =
+                  (peer.peer_action ->> 'supplyDepotId')::bigint)
+            and order_row.action ->> 'targetLocationId' =
+              (select depot.location_id::text
+                from public.military_supply_depots as depot
+                where depot.id =
+                  (peer.peer_action ->> 'supplyDepotId')::bigint)
+          )
         )
     ) then
       update public.military_action_outcomes
@@ -519,9 +1163,131 @@ begin
     from jsonb_array_elements(resolution_plan -> 'effects');
 
     case
+      when order_row.action ->> 'operation' = 'procure_supplies' then
+        if effects_count = 0
+          and order_row.action ->> 'targetHouseId' is not null
+          and order_row.action ->> 'targetLocationId' is not null
+          and order_row.action ->> 'supplyUnits' is not null
+          and (order_row.action ->> 'supplyUnits')::integer > 0
+          and exists (
+            select 1
+            from public.houses as house
+            where house.id = (order_row.action ->> 'targetHouseId')::bigint
+              and house.treasury_amount is not null
+              and house.treasury_is_estimate = false
+              and house.treasury_amount >=
+                (order_row.action ->> 'supplyUnits')::integer
+                * logistics_rules.treasury_units_per_supply_unit
+          )
+          and exists (
+            select 1
+            from public.house_location_relations as relation
+            where relation.house_id = (order_row.action ->> 'targetHouseId')::bigint
+              and relation.location_id =
+                (order_row.action ->> 'targetLocationId')::bigint
+              and relation.relation_type in ('seat', 'current_control')
+          ) then
+          select to_jsonb(depot) into effect_value
+          from public.military_supply_depots as depot
+          where depot.world_state_id = new.id
+            and depot.house_id = (order_row.action ->> 'targetHouseId')::bigint
+            and depot.location_id = (order_row.action ->> 'targetLocationId')::smallint
+            and (
+              order_row.action ->> 'supplyDepotId' is null
+              or depot.id = (order_row.action ->> 'supplyDepotId')::bigint
+            )
+          for update;
+          if not found and order_row.action ->> 'supplyDepotId' is not null then
+            effect_value := null;
+          end if;
+          if order_row.action ->> 'supplyDepotId' is null or effect_value is not null then
+            select house.treasury_amount into treasury_before
+            from public.houses as house
+            where house.id = (order_row.action ->> 'targetHouseId')::bigint
+            for update;
+            previous_state := jsonb_build_array(
+              jsonb_build_object(
+                'houseId', (order_row.action ->> 'targetHouseId')::bigint,
+                'treasuryAmount', treasury_before
+              ),
+              jsonb_build_object(
+                'depot', effect_value
+              )
+            );
+            update public.houses as house
+            set treasury_amount = house.treasury_amount
+              - (order_row.action ->> 'supplyUnits')::integer
+                * logistics_rules.treasury_units_per_supply_unit,
+                updated_at = now()
+            where house.id = (order_row.action ->> 'targetHouseId')::bigint;
+            if effect_value is null then
+              insert into public.military_supply_depots as depot (
+                world_state_id, house_id, location_id, supply_units,
+                source_note, updated_turn
+              )
+              values (
+                new.id,
+                (order_row.action ->> 'targetHouseId')::bigint,
+                (order_row.action ->> 'targetLocationId')::smallint,
+                (order_row.action ->> 'supplyUnits')::integer,
+                'Procured from a recorded, non-estimated house treasury.',
+                new.turn_number
+              )
+              returning to_jsonb(depot) into effect_value;
+            else
+              update public.military_supply_depots as depot
+              set supply_units = depot.supply_units
+                  + (order_row.action ->> 'supplyUnits')::integer,
+                  updated_turn = new.turn_number,
+                  updated_at = now()
+              where depot.id = (effect_value ->> 'id')::bigint
+              returning to_jsonb(depot) into effect_value;
+            end if;
+            resulting_state := jsonb_build_array(
+              jsonb_build_object(
+                'houseId', (order_row.action ->> 'targetHouseId')::bigint,
+                'treasuryAmount', (
+                  select house.treasury_amount
+                  from public.houses as house
+                  where house.id = (order_row.action ->> 'targetHouseId')::bigint
+                )
+              ),
+              jsonb_build_object('depot', effect_value)
+            );
+            insert into public.military_supply_transactions (
+              world_state_id, turn_number, actor_character_id,
+              transaction_type, target_depot_id, supply_units, treasury_cost,
+              previous_state, resulting_state
+            )
+            values (
+              new.id, new.turn_number, actor_id, 'procurement',
+              (effect_value ->> 'id')::bigint,
+              (order_row.action ->> 'supplyUnits')::integer,
+              (order_row.action ->> 'supplyUnits')::integer
+                * logistics_rules.treasury_units_per_supply_unit,
+              previous_state, resulting_state
+            );
+            v_state_changes := jsonb_build_array(jsonb_build_object(
+              'type', 'supply_procurement',
+              'houseId', (order_row.action ->> 'targetHouseId')::bigint,
+              'locationId', (order_row.action ->> 'targetLocationId')::smallint,
+              'supplyUnits', (order_row.action ->> 'supplyUnits')::integer,
+              'treasuryCost', (order_row.action ->> 'supplyUnits')::integer
+                * logistics_rules.treasury_units_per_supply_unit,
+              'previousState', previous_state,
+              'resultingState', resulting_state
+            ));
+            v_execution_status := 'executed';
+            v_consequence := 'Provisions were purchased by debiting the recorded house treasury and stored at the recorded location.';
+          end if;
+        end if;
+
       when order_row.action ->> 'operation' in ('march', 'retreat') then
         if formation.id is not null
           and formation.status = 'available'
+          and formation.readiness_status <> 'exhausted'
+          and formation.supply_status = 'supplied'
+          and formation.supply_units is not null
           and formation.location_id is not null
           and order_row.action ->> 'targetLocationId' is not null
           and order_row.action ->> 'routeOptionId' is not null then
@@ -676,6 +1442,14 @@ begin
       when order_row.action ->> 'operation' = 'disband' then
         if formation.id is not null
           and formation.status = 'available'
+          and (
+            formation.supply_units is null
+            or formation.supply_units = 0
+            or (
+              formation.house_id is not null
+              and formation.location_id is not null
+            )
+          )
           and effects_count = 1 then
           select item.value into effect_value
           from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
@@ -685,11 +1459,73 @@ begin
             and item.value ->> 'status' = 'disbanded';
           if found then
             previous_state := to_jsonb(formation);
+            if formation.supply_units is not null and formation.supply_units > 0
+              and formation.house_id is not null
+              and formation.location_id is not null then
+              select to_jsonb(depot) into effect_value
+              from public.military_supply_depots as depot
+              where depot.world_state_id = new.id
+                and depot.house_id = formation.house_id
+                and depot.location_id = formation.location_id
+              for update;
+              if effect_value is null then
+                insert into public.military_supply_depots as depot (
+                  world_state_id, house_id, location_id, supply_units,
+                  source_note, updated_turn
+                )
+                values (
+                  new.id, formation.house_id, formation.location_id,
+                  formation.supply_units,
+                  'Recovered from a disbanded formation.',
+                  new.turn_number
+                )
+                returning to_jsonb(depot) into effect_value;
+              else
+                update public.military_supply_depots as depot
+                set supply_units = depot.supply_units + formation.supply_units,
+                    updated_turn = new.turn_number,
+                    updated_at = now()
+                where depot.id = (effect_value ->> 'id')::bigint
+                returning to_jsonb(depot) into effect_value;
+              end if;
+            end if;
             update public.military_formations as force
             set troop_strength = 0, status = 'disbanded',
                 readiness_status = 'unknown',
+                supply_units = case
+                  when formation.supply_units is null then null else 0
+                end,
+                supply_capacity_units = 0,
+                supply_status = 'unknown',
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = formation.id;
+            if formation.supply_units is not null and formation.supply_units > 0
+              and formation.house_id is not null
+              and formation.location_id is not null then
+              insert into public.military_supply_transactions (
+                world_state_id, turn_number, actor_character_id,
+                transaction_type, source_formation_id, target_depot_id,
+                supply_units, previous_state, resulting_state
+              )
+              values (
+                new.id, new.turn_number, actor_id, 'formation_to_depot',
+                formation.id, (effect_value ->> 'id')::bigint,
+                formation.supply_units,
+                jsonb_build_array(jsonb_build_object(
+                  'formation', to_jsonb(formation)
+                )),
+                jsonb_build_array(
+                  jsonb_build_object(
+                    'formation', (
+                      select to_jsonb(force)
+                      from public.military_formations as force
+                      where force.id = formation.id
+                    )
+                  ),
+                  jsonb_build_object('depot', effect_value)
+                )
+              );
+            end if;
             v_state_changes := jsonb_build_array(jsonb_build_object(
               'type', 'formation',
               'id', formation.id,
@@ -708,26 +1544,83 @@ begin
           and order_row.action ->> 'troopStrength' is not null
           and (order_row.action ->> 'troopStrength')::integer < formation.troop_strength
           and (order_row.action ->> 'troopStrength')::integer > 0
-          and effects_count = 1 then
-          select item.value into effect_value
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where item.value ->> 'type' = 'formation'
-            and (item.value ->> 'formationId')::bigint = formation.id
-            and (item.value ->> 'troopStrength')::integer =
-              formation.troop_strength - (order_row.action ->> 'troopStrength')::integer;
-          if found then
+          and effects_count = 0
+          and (
+            (formation.composition_status = 'unknown'
+              and formation.composition = '{}'::jsonb)
+            or (
+              formation.composition_status in ('known', 'estimated')
+              and public.military_composition_matches_strength(
+                formation.composition, formation.troop_strength
+              )
+            )
+          )
+          and (
+            (formation.supply_units is null
+              and order_row.action ->> 'supplyUnits' is null)
+            or (
+              formation.supply_units is not null
+              and coalesce((order_row.action ->> 'supplyUnits')::integer, 0)
+                between 0 and formation.supply_units
+            )
+          ) then
+            split_supply_units := case
+              when formation.supply_units is null then null
+              else coalesce((order_row.action ->> 'supplyUnits')::integer, 0)
+            end;
+            if split_supply_units is null
+              or (
+                split_supply_units <= ceil(
+                  (order_row.action ->> 'troopStrength')::numeric / 1000
+                ) * logistics_rules.carrying_capacity_days
+                and formation.supply_units - split_supply_units
+                  <= ceil(
+                    (
+                      formation.troop_strength
+                      - (order_row.action ->> 'troopStrength')::integer
+                    )::numeric / 1000
+                  ) * logistics_rules.carrying_capacity_days
+              ) then
             previous_state := to_jsonb(formation);
+            if formation.composition_status in ('known', 'estimated') then
+              merged_composition := public.military_split_composition(
+                formation.composition,
+                (order_row.action ->> 'troopStrength')::integer,
+                formation.troop_strength,
+                'split'
+              );
+              effect_value := public.military_split_composition(
+                formation.composition,
+                (order_row.action ->> 'troopStrength')::integer,
+                formation.troop_strength,
+                'remaining'
+              );
+            else
+              merged_composition := '{}'::jsonb;
+              effect_value := '{}'::jsonb;
+            end if;
             update public.military_formations as force
-            set troop_strength = (effect_value ->> 'troopStrength')::integer,
-                composition = '{}'::jsonb,
-                composition_status = 'unknown',
+            set troop_strength = formation.troop_strength
+                  - (order_row.action ->> 'troopStrength')::integer,
+                composition = effect_value,
+                supply_units = case
+                  when formation.supply_units is null then null
+                  else formation.supply_units - split_supply_units
+                end,
+                supply_capacity_units = ceil(
+                  (
+                    formation.troop_strength
+                    - (order_row.action ->> 'troopStrength')::integer
+                  )::numeric / 1000
+                ) * logistics_rules.carrying_capacity_days,
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = formation.id;
             insert into public.military_formations (
               world_state_id, formation_name, formation_type, house_id,
               allegiance_house_id, region_id, location_id, troop_strength,
               composition, composition_status, morale, readiness_status, status,
-              supply_units, provisions_days, is_public, created_turn, updated_turn
+              supply_units, supply_capacity_units, supply_status, provisions_days,
+              is_public, created_turn, updated_turn
             )
             values (
               formation.world_state_id,
@@ -737,21 +1630,37 @@ begin
               formation.allegiance_house_id, formation.region_id,
               formation.location_id,
               (order_row.action ->> 'troopStrength')::integer,
-              '{}'::jsonb, 'unknown', null, 'unknown', 'available',
-              null, null, formation.is_public, new.turn_number, new.turn_number
+              merged_composition, formation.composition_status, formation.morale,
+              formation.readiness_status, 'available',
+              split_supply_units,
+              ceil((order_row.action ->> 'troopStrength')::numeric / 1000)
+                * logistics_rules.carrying_capacity_days,
+              case when split_supply_units is null then 'unknown'
+                when split_supply_units >= ceil(
+                  (order_row.action ->> 'troopStrength')::numeric / 1000
+                ) * logistics_rules.supply_units_per_thousand_troops_per_day * 7
+                  then 'supplied' else 'short' end,
+              null, formation.is_public, new.turn_number, new.turn_number
             )
-            returning id into movement_id;
+            returning id into new_formation_id;
+            select to_jsonb(force) into resulting_state
+            from public.military_formations as force
+            where force.id = formation.id;
             v_state_changes := jsonb_build_array(jsonb_build_object(
               'type', 'formation_split',
               'sourceFormationId', formation.id,
-              'newFormationId', movement_id,
-              'previousStrength', formation.troop_strength,
-              'remainingStrength', formation.troop_strength -
-                (order_row.action ->> 'troopStrength')::integer,
-              'dividedStrength', (order_row.action ->> 'troopStrength')::integer
+              'newFormationId', new_formation_id,
+              'previousState', to_jsonb(formation),
+              'sourceResultingState', resulting_state,
+              'newFormationState', (
+                select to_jsonb(force)
+                from public.military_formations as force
+                where force.id = new_formation_id
+              )
             ));
             v_execution_status := 'executed';
-            v_consequence := 'The formation was divided; the new unit has unknown composition, morale, command, and supplies.';
+            v_consequence := 'The formation was divided without duplicating troops or known provisions; compatible known composition, morale, readiness, and source command were preserved.';
+            end if;
           end if;
         end if;
 
@@ -763,39 +1672,124 @@ begin
           and formation.allegiance_house_id = target_formation.allegiance_house_id
           and formation.location_id is not null
           and formation.location_id = target_formation.location_id
-          and effects_count = 2 then
-          select item.value into attacker_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where (item.value ->> 'formationId')::bigint = formation.id
-            and (item.value ->> 'troopStrength')::integer = 0
-            and item.value ->> 'status' = 'disbanded';
-          select item.value into defender_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where (item.value ->> 'formationId')::bigint = target_formation.id
-            and (item.value ->> 'troopStrength')::bigint =
-              formation.troop_strength + target_formation.troop_strength;
-          if attacker_effect is not null and defender_effect is not null then
+          and effects_count = 0
+          and (
+            (formation.composition_status = 'unknown'
+              and target_formation.composition_status = 'unknown'
+              and formation.composition = '{}'::jsonb
+              and target_formation.composition = '{}'::jsonb)
+            or (
+              formation.composition_status in ('known', 'estimated')
+              and target_formation.composition_status in ('known', 'estimated')
+              and public.military_composition_matches_strength(
+                formation.composition, formation.troop_strength
+              )
+              and public.military_composition_matches_strength(
+                target_formation.composition, target_formation.troop_strength
+              )
+            )
+          )
+          and (
+            (formation.morale is null and target_formation.morale is null)
+            or (formation.morale is not null and target_formation.morale is not null)
+          )
+          and (
+            (formation.supply_units is null and target_formation.supply_units is null)
+            or (formation.supply_units is not null and target_formation.supply_units is not null)
+          )
+          and coalesce(formation.supply_units, 0)
+            + coalesce(target_formation.supply_units, 0)
+            <= formation.supply_capacity_units + target_formation.supply_capacity_units then
             previous_state := jsonb_build_array(
               jsonb_build_object('formationId', formation.id, 'state', to_jsonb(formation)),
               jsonb_build_object('formationId', target_formation.id, 'state', to_jsonb(target_formation))
             );
+            if formation.composition_status = 'unknown' then
+              merged_composition := '{}'::jsonb;
+              merged_composition_status := 'unknown';
+            else
+              merged_composition := public.military_merge_composition(
+                formation.composition, target_formation.composition
+              );
+              merged_composition_status := case
+                when formation.composition_status = 'known'
+                  and target_formation.composition_status = 'known' then 'known'
+                else 'estimated'
+              end;
+            end if;
+            if formation.morale is null then
+              merged_morale := null;
+            else
+              merged_morale := (
+                formation.morale * formation.troop_strength
+                + target_formation.morale * target_formation.troop_strength
+              ) / nullif(formation.troop_strength + target_formation.troop_strength, 0);
+            end if;
+            merged_readiness := case
+              when formation.readiness_status = 'unknown'
+                or target_formation.readiness_status = 'unknown' then 'unknown'
+              when formation.readiness_status = 'exhausted'
+                or target_formation.readiness_status = 'exhausted' then 'exhausted'
+              when formation.readiness_status = 'committed'
+                or target_formation.readiness_status = 'committed' then 'committed'
+              else 'ready'
+            end;
             update public.military_formations as force
-            set troop_strength = (defender_effect ->> 'troopStrength')::integer,
-                morale = null,
-                composition = '{}'::jsonb,
-                composition_status = 'unknown',
+            set troop_strength = formation.troop_strength + target_formation.troop_strength,
+                morale = merged_morale,
+                composition = merged_composition,
+                composition_status = merged_composition_status,
                 supply_units = case
                   when force.supply_units is null or formation.supply_units is null then null
                   else force.supply_units + formation.supply_units
                 end,
-                provisions_days = null,
-                readiness_status = 'unknown',
+                supply_capacity_units =
+                  force.supply_capacity_units + formation.supply_capacity_units,
+                readiness_status = merged_readiness,
+                commander_character_id = coalesce(
+                  target_formation.commander_character_id,
+                  formation.commander_character_id
+                ),
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = target_formation.id;
             update public.military_formations as force
-            set troop_strength = 0, status = 'disbanded',
+            set troop_strength = 0,
+                status = 'disbanded',
+                composition = '{}'::jsonb,
+                composition_status = 'unknown',
+                morale = null,
+                readiness_status = 'unknown',
+                commander_character_id = null,
+                supply_units = case when formation.supply_units is null then null else 0 end,
+                supply_capacity_units = 0,
+                supply_status = 'unknown',
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = formation.id;
+            if formation.supply_units is not null and formation.supply_units > 0 then
+              insert into public.military_supply_transactions (
+                world_state_id, turn_number, actor_character_id,
+                transaction_type, source_formation_id, target_formation_id,
+                supply_units, previous_state, resulting_state
+              )
+              values (
+                new.id, new.turn_number, actor_id, 'formation_to_formation',
+                formation.id, target_formation.id, formation.supply_units,
+                previous_state, jsonb_build_array(
+                  jsonb_build_object(
+                    'formationId', formation.id,
+                    'state', (select to_jsonb(force)
+                      from public.military_formations as force
+                      where force.id = formation.id)
+                  ),
+                  jsonb_build_object(
+                    'formationId', target_formation.id,
+                    'state', (select to_jsonb(force)
+                      from public.military_formations as force
+                      where force.id = target_formation.id)
+                  )
+                )
+              );
+            end if;
             resulting_state := jsonb_build_array(
               jsonb_build_object('formationId', formation.id,
                 'state', (select to_jsonb(force) from public.military_formations as force
@@ -812,8 +1806,7 @@ begin
               'resultingState', resulting_state
             ));
             v_execution_status := 'executed';
-            v_consequence := 'The co-located formations merged without duplicating troops; composition, morale, and provisions are unknown.';
-          end if;
+            v_consequence := 'The co-located formations merged without duplicating troops or known supplies; compatible composition and morale were retained, and one commander was retained.';
         end if;
 
       when order_row.action ->> 'operation' in ('attack', 'assault') then
@@ -823,6 +1816,8 @@ begin
           and formation.location_id = target_formation.location_id
           and formation.status = 'available'
           and target_formation.status = 'available'
+          and formation.troop_strength > 0
+          and target_formation.troop_strength > 0
           and formation.allegiance_house_id is distinct from
             target_formation.allegiance_house_id
           and (order_row.action ->> 'operation' <> 'assault'
@@ -832,64 +1827,155 @@ begin
                 and siege.besieger_formation_id = formation.id
                 and siege.status = 'invested'
             ))
-          and effects_count = 2 then
-          select item.value into attacker_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where item.value ->> 'type' = 'formation'
-            and (item.value ->> 'formationId')::bigint = formation.id;
-          select item.value into defender_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where item.value ->> 'type' = 'formation'
-            and (item.value ->> 'formationId')::bigint = target_formation.id;
-          if attacker_effect is not null and defender_effect is not null
-            and (attacker_effect ->> 'troopStrength')::integer <= formation.troop_strength
-            and (defender_effect ->> 'troopStrength')::integer <= target_formation.troop_strength
-            and (attacker_effect ->> 'troopStrength')::integer >= 0
-            and (defender_effect ->> 'troopStrength')::integer >= 0
-            and attacker_effect ->> 'status' = case
-              when (attacker_effect ->> 'troopStrength')::integer = 0 then 'destroyed'
-              else 'available'
-            end
-            and defender_effect ->> 'status' = case
-              when (defender_effect ->> 'troopStrength')::integer = 0 then 'destroyed'
-              else 'available'
-            end
-            and (attacker_effect ->> 'allegianceHouseId') is not distinct from
-              case when formation.allegiance_house_id is null then 'null'
-                else formation.allegiance_house_id::text end
-            and (defender_effect ->> 'allegianceHouseId') is not distinct from
-              case when target_formation.allegiance_house_id is null then 'null'
-                else target_formation.allegiance_house_id::text end then
-            attacker_losses := formation.troop_strength -
-              (attacker_effect ->> 'troopStrength')::integer;
-            defender_losses := target_formation.troop_strength -
-              (defender_effect ->> 'troopStrength')::integer;
+          and effects_count = 0 then
+            select exists (
+              select 1 from public.house_location_relations as control
+              where control.location_id = formation.location_id
+                and control.relation_type = 'current_control'
+                and control.house_id = formation.allegiance_house_id
+            ) into attacker_defends_location;
+            select exists (
+              select 1 from public.house_location_relations as control
+              where control.location_id = target_formation.location_id
+                and control.relation_type = 'current_control'
+                and control.house_id = target_formation.allegiance_house_id
+            ) into defender_defends_location;
+            attacker_power := formation.troop_strength
+              * case when formation.morale is null then 1
+                else 0.5 + formation.morale / 100 end
+              * case formation.readiness_status
+                when 'ready' then combat_rules.ready_factor
+                when 'exhausted' then combat_rules.exhausted_factor
+                else 1 end
+              * case formation.supply_status
+                when 'short' then combat_rules.shortage_factor
+                else 1 end
+              * case when formation.commander_character_id is null then 1
+                else combat_rules.commander_factor end
+              * case when attacker_defends_location
+                then combat_rules.controlled_location_defense_factor
+                else 1 end;
+            defender_power := target_formation.troop_strength
+              * case when target_formation.morale is null then 1
+                else 0.5 + target_formation.morale / 100 end
+              * case target_formation.readiness_status
+                when 'ready' then combat_rules.ready_factor
+                when 'exhausted' then combat_rules.exhausted_factor
+                else 1 end
+              * case target_formation.supply_status
+                when 'short' then combat_rules.shortage_factor
+                else 1 end
+              * case when target_formation.commander_character_id is null then 1
+                else combat_rules.commander_factor end
+              * case when defender_defends_location
+                then combat_rules.controlled_location_defense_factor
+                else 1 end;
             battle_outcome := case
-              when (attacker_effect ->> 'troopStrength')::integer = 0 then 'attacker_broken'
-              when (defender_effect ->> 'troopStrength')::integer = 0 then 'defender_broken'
-              else 'inconclusive'
+              when attacker_power >= defender_power * combat_rules.victory_margin
+                then 'attacker_victory'
+              when defender_power >= attacker_power * combat_rules.victory_margin
+                then 'defender_victory'
+              else 'stalemate'
             end;
+            attacker_loss_fraction := case
+              when battle_outcome = 'stalemate'
+                or battle_outcome = 'attacker_victory'
+                then combat_rules.base_casualty_fraction
+              else least(
+                combat_rules.maximum_casualty_fraction,
+                combat_rules.base_casualty_fraction
+                  + combat_rules.differential_casualty_fraction
+                    * greatest(0, defender_power / attacker_power - 1)
+              )
+            end;
+            defender_loss_fraction := case
+              when battle_outcome = 'stalemate'
+                or battle_outcome = 'defender_victory'
+                then combat_rules.base_casualty_fraction
+              else least(
+                combat_rules.maximum_casualty_fraction,
+                combat_rules.base_casualty_fraction
+                  + combat_rules.differential_casualty_fraction
+                    * greatest(0, attacker_power / defender_power - 1)
+              )
+            end;
+            attacker_losses := floor(
+              formation.troop_strength::numeric * attacker_loss_fraction
+            )::integer;
+            defender_losses := floor(
+              target_formation.troop_strength::numeric * defender_loss_fraction
+            )::integer;
+            attacker_result_strength := formation.troop_strength - attacker_losses;
+            defender_result_strength := target_formation.troop_strength - defender_losses;
+            attacker_result_morale := case
+              when formation.morale is null then null
+              else greatest(0, formation.morale - case
+                when battle_outcome = 'attacker_victory'
+                  then combat_rules.winner_morale_loss
+                when battle_outcome = 'defender_victory'
+                  then combat_rules.loser_morale_loss
+                else combat_rules.stalemate_morale_loss
+              end)
+            end;
+            defender_result_morale := case
+              when target_formation.morale is null then null
+              else greatest(0, target_formation.morale - case
+                when battle_outcome = 'defender_victory'
+                  then combat_rules.winner_morale_loss
+                when battle_outcome = 'attacker_victory'
+                  then combat_rules.loser_morale_loss
+                else combat_rules.stalemate_morale_loss
+              end)
+            end;
+            combat_factors := jsonb_build_object(
+              'attacker', jsonb_build_object(
+                'morale', formation.morale,
+                'readiness', formation.readiness_status,
+                'supplyStatus', formation.supply_status,
+                'commanderPresent', formation.commander_character_id is not null,
+                'controlsLocation', attacker_defends_location,
+                'compositionStatus', formation.composition_status
+              ),
+              'defender', jsonb_build_object(
+                'morale', target_formation.morale,
+                'readiness', target_formation.readiness_status,
+                'supplyStatus', target_formation.supply_status,
+                'commanderPresent', target_formation.commander_character_id is not null,
+                'controlsLocation', defender_defends_location,
+                'compositionStatus', target_formation.composition_status
+              ),
+              'unsupportedFactors', jsonb_build_array(
+                'terrain', 'weather', 'equipment', 'tactics', 'intelligence',
+                'reinforcements', 'commanderCapability'
+              )
+            );
             previous_state := jsonb_build_array(
               jsonb_build_object('formationId', formation.id, 'state', to_jsonb(formation)),
               jsonb_build_object('formationId', target_formation.id, 'state', to_jsonb(target_formation))
             );
             update public.military_formations as force
-            set troop_strength = (attacker_effect ->> 'troopStrength')::integer,
-                morale = (attacker_effect ->> 'morale')::numeric,
-                readiness_status = attacker_effect ->> 'readinessStatus',
+            set troop_strength = attacker_result_strength,
+                morale = attacker_result_morale,
+                readiness_status = case
+                  when battle_outcome = 'attacker_victory' then 'committed'
+                  else 'exhausted'
+                end,
                 status = case
-                  when (attacker_effect ->> 'troopStrength')::integer = 0 then 'destroyed'
-                  else attacker_effect ->> 'status'
+                  when attacker_result_strength = 0 then 'destroyed'
+                  else 'available'
                 end,
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = formation.id;
             update public.military_formations as force
-            set troop_strength = (defender_effect ->> 'troopStrength')::integer,
-                morale = (defender_effect ->> 'morale')::numeric,
-                readiness_status = defender_effect ->> 'readinessStatus',
+            set troop_strength = defender_result_strength,
+                morale = defender_result_morale,
+                readiness_status = case
+                  when battle_outcome = 'defender_victory' then 'committed'
+                  else 'exhausted'
+                end,
                 status = case
-                  when (defender_effect ->> 'troopStrength')::integer = 0 then 'destroyed'
-                  else defender_effect ->> 'status'
+                  when defender_result_strength = 0 then 'destroyed'
+                  else 'available'
                 end,
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = target_formation.id;
@@ -904,7 +1990,8 @@ begin
             insert into public.military_battles (
               world_state_id, turn_number, location_id,
               attacker_formation_id, defender_formation_id, battle_type,
-              outcome, attacker_losses, defender_losses, state_changes
+              outcome, attacker_losses, defender_losses, attacker_power,
+              defender_power, combat_context, state_changes
             )
             values (
               new.id, new.turn_number, formation.location_id,
@@ -912,6 +1999,7 @@ begin
               case when order_row.action ->> 'operation' = 'assault'
                 then 'assault' else 'field' end,
               battle_outcome, attacker_losses, defender_losses,
+              attacker_power, defender_power, combat_factors,
               jsonb_build_array(jsonb_build_object(
                 'previousState', previous_state,
                 'resultingState', resulting_state
@@ -924,18 +2012,116 @@ begin
               'outcome', battle_outcome,
               'attackerLosses', attacker_losses,
               'defenderLosses', defender_losses,
+              'attackerPower', attacker_power,
+              'defenderPower', defender_power,
+              'context', combat_factors,
               'formations', resulting_state
             ));
-            v_execution_status := case
-              when attacker_losses + defender_losses > 0 then 'executed'
-              else 'attempted'
-            end;
+            v_execution_status := 'executed';
             v_consequence := case battle_outcome
-              when 'attacker_broken' then 'The attacking formation was broken; the recorded combat state does not establish territorial control.'
-              when 'defender_broken' then 'The defending formation was broken; territorial control remains unchanged pending surrender or a separately validated occupation.'
-              else 'The formations engaged; the recorded casualties and morale changes do not establish territorial control.'
+              when 'attacker_victory' then 'The attacker prevailed after combat factors were applied; casualties and morale were calculated by the database, and territorial control remains unchanged.'
+              when 'defender_victory' then 'The defender prevailed after combat factors were applied; casualties and morale were calculated by the database, and territorial control remains unchanged.'
+              else 'The battle ended in a stalemate; casualties and morale were calculated by the database, and territorial control remains unchanged.'
             end;
-          end if;
+        end if;
+
+      when order_row.action ->> 'operation' = 'intercept' then
+        if formation.id is not null
+          and target_formation.id is not null
+          and formation.id <> target_formation.id
+          and formation.status = 'available'
+          and target_formation.status = 'marching'
+          and order_row.action ->> 'targetLocationId' is not null
+          and exists (
+            select 1
+            from public.military_movements as movement
+            where movement.formation_id = target_formation.id
+              and movement.status = 'in_progress'
+              and movement.destination_location_id =
+                (order_row.action ->> 'targetLocationId')::smallint
+              and movement.departure_turn < new.turn_number
+          )
+          and effects_count = 0 then
+          update public.military_movements as movement
+          set status = 'intercepted',
+              state_note = 'The movement was intercepted before arrival.',
+              updated_at = now()
+          where movement.formation_id = target_formation.id
+            and movement.status = 'in_progress';
+          update public.military_formations as force
+          set status = 'engaged',
+              readiness_status = 'committed',
+              location_id =
+                (order_row.action ->> 'targetLocationId')::smallint,
+              updated_turn = new.turn_number,
+              updated_at = now()
+          where force.id in (formation.id, target_formation.id);
+          insert into public.military_engagements (
+            world_state_id, turn_number, engagement_type, location_id,
+            first_formation_id, second_formation_id, outcome, state_changes
+          )
+          values (
+            new.id, new.turn_number, 'interception',
+            (order_row.action ->> 'targetLocationId')::smallint,
+            formation.id, target_formation.id, 'inconclusive',
+            jsonb_build_array(
+              jsonb_build_object(
+                'type', 'interception',
+                'firstFormationId', formation.id,
+                'secondFormationId', target_formation.id,
+                'destinationLocationId',
+                  (order_row.action ->> 'targetLocationId')::smallint
+              )
+            )
+          );
+          v_state_changes := jsonb_build_array(jsonb_build_object(
+            'type', 'interception',
+            'firstFormationId', formation.id,
+            'secondFormationId', target_formation.id,
+            'locationId', (order_row.action ->> 'targetLocationId')::smallint,
+            'result', 'The moving formation was intercepted and both forces are engaged.'
+          ));
+          v_execution_status := 'executed';
+          v_consequence := 'The interception engaged the moving formation at the recorded destination approach; the battle resolver must adjudicate a subsequent attack.';
+        end if;
+
+      when order_row.action ->> 'operation' = 'reinforce' then
+        if formation.id is not null
+          and target_formation.id is not null
+          and formation.id <> target_formation.id
+          and formation.status = 'available'
+          and formation.location_id is not null
+          and formation.location_id = target_formation.location_id
+          and target_formation.location_id =
+            (order_row.action ->> 'targetLocationId')::smallint
+          and effects_count = 0 then
+          update public.military_formations as force
+          set status = 'engaged',
+              readiness_status = 'committed',
+              updated_turn = new.turn_number,
+              updated_at = now()
+          where force.id = formation.id;
+          insert into public.military_engagements (
+            world_state_id, turn_number, engagement_type, location_id,
+            first_formation_id, second_formation_id, outcome, state_changes
+          )
+          values (
+            new.id, new.turn_number, 'reinforcement', formation.location_id,
+            formation.id, target_formation.id, 'reinforced',
+            jsonb_build_array(jsonb_build_object(
+              'type', 'reinforcement',
+              'formationId', formation.id,
+              'targetFormationId', target_formation.id
+            ))
+          );
+          v_state_changes := jsonb_build_array(jsonb_build_object(
+            'type', 'reinforcement',
+            'formationId', formation.id,
+            'targetFormationId', target_formation.id,
+            'locationId', formation.location_id
+          ));
+          v_execution_status := 'executed';
+          v_consequence := 'The recorded formation joined the co-located fighting force; reinforcement timing is persisted.';
         end if;
 
       when order_row.action ->> 'operation' = 'invest_siege' then
@@ -1002,6 +2188,47 @@ begin
               v_consequence := 'The formation invested the location. Siege progress and defenders remain unknown until supported by recorded facts.';
             end if;
           end if;
+        end if;
+
+      when order_row.action ->> 'operation' = 'relieve_siege' then
+        if formation.id is not null
+          and target_formation.id is not null
+          and formation.id <> target_formation.id
+          and formation.status = 'available'
+          and formation.location_id is not null
+          and formation.location_id =
+            (order_row.action ->> 'targetLocationId')::smallint
+          and exists (
+            select 1
+            from public.military_sieges as siege
+            where siege.location_id = formation.location_id
+              and siege.besieger_formation_id = target_formation.id
+              and siege.status = 'invested'
+          )
+          and effects_count = 0 then
+          update public.military_sieges as siege
+          set status = 'relieved',
+              ended_turn = new.turn_number,
+              relief_formation_id = formation.id,
+              updated_at = now()
+          where siege.location_id = formation.location_id
+            and siege.besieger_formation_id = target_formation.id
+            and siege.status = 'invested';
+          update public.military_formations as force
+          set status = 'available',
+              readiness_status = 'committed',
+              updated_turn = new.turn_number,
+              updated_at = now()
+          where force.id = target_formation.id;
+          v_state_changes := jsonb_build_array(jsonb_build_object(
+            'type', 'siege',
+            'locationId', formation.location_id,
+            'status', 'relieved',
+            'reliefFormationId', formation.id,
+            'besiegerFormationId', target_formation.id
+          ));
+          v_execution_status := 'executed';
+          v_consequence := 'The relief formation reached the recorded siege location and lifted the investment; territorial control remains unchanged until a validated military or surrender outcome.';
         end if;
 
       when order_row.action ->> 'operation' = 'end_siege' then
@@ -1142,37 +2369,111 @@ begin
         end if;
 
       when order_row.action ->> 'operation' = 'resupply' then
-        if formation.id is not null and target_formation.id is not null
-          and formation.id <> target_formation.id
+        if effects_count = 0
+          and formation.id is not null
           and formation.location_id is not null
-          and formation.location_id = target_formation.location_id
-          and formation.supply_units is not null
-          and target_formation.supply_units is not null
+          and formation.status in ('available', 'marching', 'retreating', 'besieging')
           and order_row.action ->> 'supplyUnits' is not null
           and (order_row.action ->> 'supplyUnits')::integer > 0
-          and (order_row.action ->> 'supplyUnits')::integer <= formation.supply_units
-          and effects_count = 2 then
-          select item.value into attacker_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where (item.value ->> 'formationId')::bigint = formation.id
-            and (item.value ->> 'supplyUnits')::integer =
-              formation.supply_units - (order_row.action ->> 'supplyUnits')::integer;
-          select item.value into defender_effect
-          from jsonb_array_elements(resolution_plan -> 'effects') as item(value)
-          where (item.value ->> 'formationId')::bigint = target_formation.id
-            and (item.value ->> 'supplyUnits')::integer =
-              target_formation.supply_units + (order_row.action ->> 'supplyUnits')::integer;
-          if attacker_effect is not null and defender_effect is not null then
+          and (
+            (order_row.action ->> 'supplyDepotId' is not null
+              and target_formation.id is null)
+            or (
+              order_row.action ->> 'supplyDepotId' is null
+              and target_formation.id is not null
+              and target_formation.id <> formation.id
+              and target_formation.location_id = formation.location_id
+              and target_formation.status in (
+                'available', 'marching', 'retreating', 'besieging'
+              )
+              and formation.supply_units is not null
+              and target_formation.supply_units is not null
+              and target_formation.supply_units
+                + (order_row.action ->> 'supplyUnits')::integer
+                <= target_formation.supply_capacity_units
+              and (order_row.action ->> 'supplyUnits')::integer
+                <= formation.supply_units
+            )
+          ) then
+          if order_row.action ->> 'supplyDepotId' is not null then
+            select * into supply_depot
+            from public.military_supply_depots as depot
+            where depot.id = (order_row.action ->> 'supplyDepotId')::bigint
+              and depot.location_id = formation.location_id
+            for update;
+            if found and formation.supply_units is not null
+              and supply_depot.supply_units
+                >= (order_row.action ->> 'supplyUnits')::integer
+              and formation.supply_units
+                + (order_row.action ->> 'supplyUnits')::integer
+                <= formation.supply_capacity_units then
+              previous_state := jsonb_build_array(
+                jsonb_build_object('depot', to_jsonb(supply_depot)),
+                jsonb_build_object('formation', to_jsonb(formation))
+              );
+              update public.military_supply_depots as depot
+              set supply_units = depot.supply_units
+                  - (order_row.action ->> 'supplyUnits')::integer,
+                  updated_turn = new.turn_number,
+                  updated_at = now()
+              where depot.id = supply_depot.id;
+              update public.military_formations as force
+              set supply_units = force.supply_units
+                  + (order_row.action ->> 'supplyUnits')::integer,
+                  supply_shortage_days = 0,
+                  updated_turn = new.turn_number,
+                  updated_at = now()
+              where force.id = formation.id;
+              resulting_state := jsonb_build_array(
+                jsonb_build_object(
+                  'depot', (
+                    select to_jsonb(depot) from public.military_supply_depots as depot
+                    where depot.id = supply_depot.id
+                  )
+                ),
+                jsonb_build_object(
+                  'formation', (
+                    select to_jsonb(force) from public.military_formations as force
+                    where force.id = formation.id
+                  )
+                )
+              );
+              insert into public.military_supply_transactions (
+                world_state_id, turn_number, actor_character_id,
+                transaction_type, source_depot_id, target_formation_id,
+                supply_units, previous_state, resulting_state
+              )
+              values (
+                new.id, new.turn_number, actor_id, 'depot_to_formation',
+                supply_depot.id, formation.id,
+                (order_row.action ->> 'supplyUnits')::integer,
+                previous_state, resulting_state
+              );
+              v_state_changes := jsonb_build_array(jsonb_build_object(
+                'type', 'supply_transfer',
+                'sourceDepotId', supply_depot.id,
+                'targetFormationId', formation.id,
+                'supplyUnits', (order_row.action ->> 'supplyUnits')::integer,
+                'previousState', previous_state,
+                'resultingState', resulting_state
+              ));
+              v_execution_status := 'executed';
+              v_consequence := 'Existing provisions were transferred from a co-located depot; the receiving formation remains subject to its recorded capacity.';
+            end if;
+          else
             previous_state := jsonb_build_array(
               jsonb_build_object('formationId', formation.id, 'state', to_jsonb(formation)),
               jsonb_build_object('formationId', target_formation.id, 'state', to_jsonb(target_formation))
             );
             update public.military_formations as force
-            set supply_units = (attacker_effect ->> 'supplyUnits')::integer,
+            set supply_units = force.supply_units
+                - (order_row.action ->> 'supplyUnits')::integer,
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = formation.id;
             update public.military_formations as force
-            set supply_units = (defender_effect ->> 'supplyUnits')::integer,
+            set supply_units = force.supply_units
+                + (order_row.action ->> 'supplyUnits')::integer,
+                supply_shortage_days = 0,
                 updated_turn = new.turn_number, updated_at = now()
             where force.id = target_formation.id;
             resulting_state := jsonb_build_array(
@@ -1183,6 +2484,17 @@ begin
                 'state', (select to_jsonb(force) from public.military_formations as force
                   where force.id = target_formation.id))
             );
+            insert into public.military_supply_transactions (
+              world_state_id, turn_number, actor_character_id,
+              transaction_type, source_formation_id, target_formation_id,
+              supply_units, previous_state, resulting_state
+            )
+            values (
+              new.id, new.turn_number, actor_id, 'formation_to_formation',
+              formation.id, target_formation.id,
+              (order_row.action ->> 'supplyUnits')::integer,
+              previous_state, resulting_state
+            );
             v_state_changes := jsonb_build_array(jsonb_build_object(
               'type', 'supply_transfer',
               'sourceFormationId', formation.id,
@@ -1192,7 +2504,7 @@ begin
               'resultingState', resulting_state
             ));
             v_execution_status := 'executed';
-            v_consequence := 'Known supply units were transferred between co-located formations without creating new supplies.';
+            v_consequence := 'Known supply units were transferred between co-located formations without creating or duplicating provisions.';
           end if;
         end if;
 
@@ -1276,18 +2588,34 @@ alter table public.military_battles enable row level security;
 alter table public.military_sieges enable row level security;
 alter table public.military_formation_history enable row level security;
 alter table public.military_action_outcomes enable row level security;
+alter table public.military_engagements enable row level security;
+alter table public.military_logistics_rules enable row level security;
+alter table public.military_combat_rules enable row level security;
+alter table public.military_supply_depots enable row level security;
+alter table public.military_supply_transactions enable row level security;
+alter table public.military_logistics_events enable row level security;
 
 revoke all on public.military_formations, public.military_movements,
   public.military_battles, public.military_sieges,
-  public.military_formation_history, public.military_action_outcomes
+  public.military_formation_history, public.military_action_outcomes,
+  public.military_logistics_rules, public.military_combat_rules,
+  public.military_supply_depots,
+  public.military_supply_transactions, public.military_logistics_events
   from public, anon, authenticated;
 grant select, insert, update, delete on public.military_formations,
   public.military_movements, public.military_battles, public.military_sieges,
-  public.military_formation_history, public.military_action_outcomes to service_role;
+  public.military_formation_history, public.military_action_outcomes,
+  public.military_logistics_rules, public.military_combat_rules,
+  public.military_supply_depots,
+  public.military_supply_transactions, public.military_logistics_events
+  to service_role;
 grant usage, select on sequence public.military_formations_id_seq,
   public.military_movements_id_seq, public.military_battles_id_seq,
   public.military_sieges_id_seq, public.military_formation_history_id_seq,
-  public.military_action_outcomes_id_seq to service_role;
+  public.military_action_outcomes_id_seq,
+  public.military_supply_depots_id_seq,
+  public.military_supply_transactions_id_seq,
+  public.military_logistics_events_id_seq to service_role;
 revoke all on function public.record_military_formation_history()
   from public, anon, authenticated;
 revoke all on function public.create_formation_from_ready_muster()
@@ -1295,6 +2623,14 @@ revoke all on function public.create_formation_from_ready_muster()
 revoke all on function public.resolve_military_actions_for_turn()
   from public, anon, authenticated;
 revoke all on function public.attach_military_action_event()
+  from public, anon, authenticated;
+revoke all on function public.sync_military_supply_projection()
+  from public, anon, authenticated;
+revoke all on function public.military_composition_matches_strength(jsonb, integer)
+  from public, anon, authenticated;
+revoke all on function public.military_split_composition(jsonb, integer, integer, text)
+  from public, anon, authenticated;
+revoke all on function public.military_merge_composition(jsonb, jsonb)
   from public, anon, authenticated;
 
 commit;

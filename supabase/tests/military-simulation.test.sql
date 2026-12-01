@@ -19,6 +19,12 @@ declare
   defender_formation_id bigint;
   attacker_formation_id bigint;
   battle_defender_id bigint;
+  shortage_formation_id bigint;
+  contextual_attacker_id bigint;
+  contextual_defender_id bigint;
+  contextual_battle_id bigint;
+  split_source_id bigint;
+  split_new_formation_id bigint;
   control_house_id bigint;
   current_control_house_id bigint;
 begin
@@ -135,6 +141,9 @@ begin
   if muster_formation_id is null then
     raise exception 'A completed muster did not create exactly one persistent formation.';
   end if;
+  update public.military_formations as formation
+  set supply_units = 28
+  where formation.id = muster_formation_id;
 
   insert into public.military_formations (
     world_state_id, formation_name, formation_type, house_id,
@@ -151,6 +160,32 @@ begin
     (1, 'Military regression defender', 'garrison', control_house_id,
       control_house_id, region_id, siege_location_id, 500, 'unknown', 'unknown',
       'available', next_turn, next_turn);
+
+  insert into public.military_formations (
+    world_state_id, formation_name, formation_type, house_id,
+    allegiance_house_id, region_id, location_id, troop_strength,
+    composition_status, readiness_status, status, supply_units,
+    created_turn, updated_turn
+  )
+  values (
+    1, 'Military regression shortage attrition', 'standing_troops',
+    house_id, house_id, region_id, origin_location_id, 1000,
+    'unknown', 'ready', 'available', 0, next_turn, next_turn
+  )
+  returning id into shortage_formation_id;
+
+  insert into public.military_formations (
+    world_state_id, formation_name, formation_type, house_id,
+    allegiance_house_id, region_id, location_id, troop_strength,
+    composition_status, readiness_status, status, supply_units,
+    created_turn, updated_turn
+  )
+  values (
+    1, 'Military regression formation lifecycle', 'standing_troops',
+    house_id, house_id, region_id, origin_location_id, 2000,
+    'unknown', 'unknown', 'available', 28, next_turn, next_turn
+  )
+  returning id into split_source_id;
 
   select formation.id into contested_formation_id
   from public.military_formations as formation
@@ -180,6 +215,9 @@ begin
   if current_control_house_id is distinct from control_house_id then
     raise exception 'The regression siege location has ambiguous current control.';
   end if;
+  update public.houses
+  set treasury_amount = 100, treasury_is_estimate = false
+  where id = control_house_id;
 
   insert into public.gameplay_npc_orders (
     world_state_id, turn_number, character_id, action_data,
@@ -265,6 +303,37 @@ begin
           'allegianceHouseId', opposing_house_id, 'commanderCharacterId', null,
           'status', 'besieging', 'supplyUnits', null, 'provisionsDays', null
         ))
+        )),
+    (1, next_turn, actor_ids[5],
+        jsonb_build_array(jsonb_build_object(
+          'type', 'military_action', 'actorCharacterId', actor_ids[5],
+          'operation', 'procure_supplies', 'formationId', null,
+          'targetFormationId', null, 'targetCharacterId', null,
+          'targetHouseId', control_house_id, 'targetLocationId', siege_location_id,
+          'routeOptionId', null, 'troopStrength', null, 'supplyUnits', 20,
+          'supplyDepotId', null, 'details', 'Regression depot procurement.',
+          'isPublic', false
+        )),
+        'accepted',
+        jsonb_build_object(
+          'actorCharacterId', actor_ids[5], 'result', 'executed',
+          'consequence', 'The recorded treasury funds the provisions.',
+          'effects', '[]'::jsonb
+        )),
+    (1, next_turn, actor_ids[6],
+      jsonb_build_array(jsonb_build_object(
+        'type', 'military_action', 'actorCharacterId', actor_ids[6],
+        'operation', 'split', 'formationId', split_source_id,
+        'targetFormationId', null, 'targetCharacterId', null,
+        'targetHouseId', null, 'targetLocationId', null, 'routeOptionId', null,
+        'troopStrength', 1000, 'supplyUnits', 14, 'supplyDepotId', null,
+        'details', 'Military regression division.', 'isPublic', false
+      )),
+      'accepted',
+      jsonb_build_object(
+        'actorCharacterId', actor_ids[6], 'result', 'executed',
+        'consequence', 'The formation was divided from recorded forces.',
+        'effects', '[]'::jsonb
       ))
   on conflict (world_state_id, turn_number, character_id)
   do update set
@@ -273,6 +342,71 @@ begin
     military_outcome = excluded.military_outcome;
 
   update public.world_state set turn_number = next_turn where id = 1;
+
+  if (
+    select formation.supply_units
+    from public.military_formations as formation
+    where formation.id = muster_formation_id
+  ) <> 14 or (
+    select formation.supply_status
+    from public.military_formations as formation
+    where formation.id = muster_formation_id
+  ) <> 'supplied' then
+    raise exception 'A supplied formation did not consume the correct provisions for one seven-day turn.';
+  end if;
+
+  if not exists (
+    select 1
+    from public.military_logistics_events as event
+    where event.world_state_id = 1
+      and event.turn_number = next_turn
+      and event.formation_id = shortage_formation_id
+      and event.supply_consumed = 0
+      and event.shortage_days = 7
+      and event.casualties = 70
+  ) or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = shortage_formation_id
+  ) <> 930 then
+    raise exception 'A seven-day provisions shortage did not persist its calculated attrition.';
+  end if;
+
+  select formation.id into split_new_formation_id
+  from public.military_formations as formation
+  where formation.formation_name = 'Military regression division.'
+    and formation.created_turn = next_turn
+  order by formation.id desc
+  limit 1;
+  if split_new_formation_id is null or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = split_source_id
+  ) <> 1000 or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = split_new_formation_id
+  ) <> 1000 or (
+    select sum(formation.supply_units)
+    from public.military_formations as formation
+    where formation.id in (split_source_id, split_new_formation_id)
+  ) <> 28 then
+    raise exception 'Formation splitting did not preserve total troops and known provisions.';
+  end if;
+
+  if not exists (
+    select 1
+    from public.military_supply_depots as depot
+    where depot.house_id = control_house_id
+      and depot.location_id = siege_location_id
+      and depot.supply_units = 20
+  ) or (
+    select house.treasury_amount
+    from public.houses as house
+    where house.id = control_house_id
+  ) <> 80 then
+    raise exception 'Supply procurement did not debit treasury and create a stocked depot atomically.';
+  end if;
 
   if not exists (
     select 1 from public.military_movements as movement
@@ -343,8 +477,45 @@ begin
         'status', 'surrendered', 'supplyUnits', null, 'provisionsDays', null
       ))
     )
+  ),
+  (
+    1, next_turn, actor_ids[6],
+    jsonb_build_array(jsonb_build_object(
+      'type', 'military_action', 'actorCharacterId', actor_ids[6],
+      'operation', 'merge', 'formationId', split_source_id,
+      'targetFormationId', split_new_formation_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', null, 'routeOptionId', null,
+      'troopStrength', null, 'supplyUnits', null, 'supplyDepotId', null,
+      'details', 'Military regression consolidation.', 'isPublic', false
+    )),
+    'accepted',
+    jsonb_build_object(
+      'actorCharacterId', actor_ids[6], 'result', 'executed',
+      'consequence', 'The co-located formations were consolidated.',
+      'effects', '[]'::jsonb
+    )
   );
   update public.world_state set turn_number = next_turn where id = 1;
+
+  if (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = split_source_id
+  ) <> 0 or (
+    select formation.status
+    from public.military_formations as formation
+    where formation.id = split_source_id
+  ) <> 'disbanded' or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = split_new_formation_id
+  ) <> 2000 or (
+    select formation.supply_units
+    from public.military_formations as formation
+    where formation.id = split_new_formation_id
+  ) <> 28 then
+    raise exception 'Formation merging duplicated or discarded known troop and supply totals.';
+  end if;
 
   if not exists (
     select 1 from public.political_territorial_control_history as history
@@ -386,15 +557,38 @@ begin
   where formation.formation_name = 'Military regression battle defender'
     and formation.created_turn = next_turn
   order by formation.id desc limit 1;
+  insert into public.military_formations (
+    world_state_id, formation_name, formation_type, house_id,
+    allegiance_house_id, region_id, location_id, troop_strength,
+    composition_status, morale, readiness_status, status, supply_units,
+    created_turn, updated_turn
+  )
+  values
+    (1, 'Military regression contextual attacker', 'standing_troops',
+      control_house_id, control_house_id, region_id, siege_location_id, 1000,
+      'unknown', 60, 'ready', 'available', 14, next_turn, next_turn),
+    (1, 'Military regression contextual defender', 'standing_troops',
+      opposing_house_id, opposing_house_id, region_id, siege_location_id, 800,
+      'unknown', 50, 'committed', 'available', 14, next_turn, next_turn);
+  select formation.id into contextual_attacker_id
+  from public.military_formations as formation
+  where formation.formation_name = 'Military regression contextual attacker'
+    and formation.created_turn = next_turn
+  order by formation.id desc limit 1;
+  select formation.id into contextual_defender_id
+  from public.military_formations as formation
+  where formation.formation_name = 'Military regression contextual defender'
+    and formation.created_turn = next_turn
+  order by formation.id desc limit 1;
 
   insert into public.gameplay_npc_orders (
     world_state_id, turn_number, character_id, action_data,
     resolution_status, military_outcome
   )
   values (
-    1, next_turn, actor_ids[6],
+    1, next_turn, actor_ids[5],
     jsonb_build_array(jsonb_build_object(
-      'type', 'military_action', 'actorCharacterId', actor_ids[6],
+      'type', 'military_action',       'actorCharacterId', actor_ids[5],
       'operation', 'attack', 'formationId', attacker_formation_id,
       'targetFormationId', battle_defender_id, 'targetCharacterId', null,
       'targetHouseId', null, 'targetLocationId', destination_location_id,
@@ -403,7 +597,7 @@ begin
     )),
     'accepted',
     jsonb_build_object(
-      'actorCharacterId', actor_ids[6], 'result', 'executed',
+      'actorCharacterId', actor_ids[5], 'result', 'executed',
       'consequence', 'Proposed losses exceed the actual attacking force.',
       'effects', jsonb_build_array(
         jsonb_build_object(
@@ -420,6 +614,24 @@ begin
         )
       )
     )
+  ),
+  (
+    1, next_turn, actor_ids[6],
+    jsonb_build_array(jsonb_build_object(
+      'type', 'military_action', 'actorCharacterId', actor_ids[6],
+      'operation', 'attack', 'formationId', contextual_attacker_id,
+      'targetFormationId', contextual_defender_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', siege_location_id,
+      'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
+      'supplyDepotId', null, 'details', 'Contextual combat regression.',
+      'isPublic', false
+    )),
+    'accepted',
+    jsonb_build_object(
+      'actorCharacterId', actor_ids[6], 'result', 'executed',
+      'consequence', 'The database evaluates the recorded force condition.',
+      'effects', '[]'::jsonb
+    )
   );
   update public.world_state set turn_number = next_turn where id = 1;
 
@@ -432,11 +644,41 @@ begin
     select 1 from public.military_action_outcomes as outcome
     where outcome.world_state_id = 1
       and outcome.turn_number = next_turn
-      and outcome.actor_character_id = actor_ids[6]
+      and outcome.actor_character_id = actor_ids[5]
       and outcome.execution_status = 'failed'
       and jsonb_array_length(outcome.state_changes) = 0
   ) then
     raise exception 'Combat committed casualty effects exceeding actual troop strength.';
+  end if;
+
+  select battle.id into contextual_battle_id
+  from public.military_battles as battle
+  where battle.world_state_id = 1
+    and battle.turn_number = next_turn
+    and battle.attacker_formation_id = contextual_attacker_id
+    and battle.defender_formation_id = contextual_defender_id
+    and battle.outcome = 'attacker_victory'
+    and battle.attacker_losses = 20
+    and battle.defender_losses = 46
+    and battle.attacker_power > battle.defender_power
+    and battle.combat_context -> 'unsupportedFactors' ? 'terrain';
+  if contextual_battle_id is null or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = contextual_attacker_id
+  ) <> 980 or (
+    select formation.troop_strength
+    from public.military_formations as formation
+    where formation.id = contextual_defender_id
+  ) <> 754 or (
+    select relation.house_id
+    from public.house_location_relations as relation
+    where relation.location_id = siege_location_id
+      and relation.relation_type = 'current_control'
+    order by relation.id
+    limit 1
+  ) is distinct from opposing_house_id then
+    raise exception 'Contextual combat did not calculate and persist bounded casualties without changing territory.';
   end if;
 end
 $$;

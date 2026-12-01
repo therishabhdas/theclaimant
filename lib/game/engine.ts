@@ -59,7 +59,10 @@ export const MILITARY_ACTION_OPERATIONS = [
   "retreat",
   "attack",
   "assault",
+  "intercept",
+  "reinforce",
   "invest_siege",
+  "relieve_siege",
   "end_siege",
   "disband",
   "split",
@@ -67,6 +70,7 @@ export const MILITARY_ACTION_OPERATIONS = [
   "transfer_allegiance",
   "surrender",
   "resupply",
+  "procure_supplies",
 ] as const;
 
 export type GameEventType = (typeof GAME_EVENT_TYPES)[number];
@@ -145,6 +149,7 @@ export type GameAction =
       routeOptionId: number | null;
       troopStrength: number | null;
       supplyUnits: number | null;
+      supplyDepotId: number | null;
       details: string;
       isPublic: boolean;
     }
@@ -357,6 +362,15 @@ export type EngineMilitaryFormation = {
   locationId: number | null;
   status: MilitaryResolutionEffect["status"];
   supplyUnits: number | null;
+  supplyCapacityUnits: number | null;
+  supplyStatus?: "supplied" | "short" | "unknown";
+};
+
+export type EngineMilitarySupplyDepot = {
+  id: number;
+  houseId: number;
+  locationId: number;
+  supplyUnits: number;
 };
 
 export type EngineSnapshot = {
@@ -364,7 +378,12 @@ export type EngineSnapshot = {
   turnNumber: number;
   elapsedDays: number;
   characters: EngineCharacter[];
-  houses: { id: number; regionId: number | null }[];
+  houses: {
+    id: number;
+    regionId: number | null;
+    treasuryAmount?: number | null;
+    treasuryIsEstimate?: boolean;
+  }[];
   routes: EngineRoute[];
   journeys: EngineJourney[];
   regionalEstimates: {
@@ -386,6 +405,7 @@ export type EngineSnapshot = {
   politicalPositions?: EnginePoliticalPosition[];
   politicalDelegations?: EnginePoliticalDelegation[];
   militaryFormations?: EngineMilitaryFormation[];
+  militarySupplyDepots?: EngineMilitarySupplyDepot[];
 };
 
 export type GameTurnResult = {
@@ -640,6 +660,7 @@ function parseAction(value: unknown, index: number): GameAction {
           "routeOptionId",
           "troopStrength",
           "supplyUnits",
+          "supplyDepotId",
           "details",
           "isPublic",
         ]) ||
@@ -651,6 +672,7 @@ function parseAction(value: unknown, index: number): GameAction {
         !isNullablePositivePgInteger(value.targetHouseId) ||
         !isNullablePositivePgInteger(value.targetLocationId) ||
         !isNullablePositivePgInteger(value.routeOptionId) ||
+        !isNullablePositivePgInteger(value.supplyDepotId) ||
         !(value.troopStrength === null ||
           (isPositivePgInteger(value.troopStrength) && value.troopStrength <= 2_147_483_647)) ||
         !(value.supplyUnits === null ||
@@ -672,6 +694,7 @@ function parseAction(value: unknown, index: number): GameAction {
         routeOptionId: value.routeOptionId,
         troopStrength: value.troopStrength,
         supplyUnits: value.supplyUnits,
+        supplyDepotId: value.supplyDepotId,
         details: value.details.trim(),
         isPublic: value.isPublic,
       };
@@ -1471,6 +1494,33 @@ function validateAction(
         return;
       }
 
+      if (action.operation === "procure_supplies") {
+        const house = simulated.houses.find((candidate) =>
+          candidate.id === action.targetHouseId,
+        );
+        const depot = action.supplyDepotId === null
+          ? null
+          : simulated.militarySupplyDepots?.find((candidate) =>
+            candidate.id === action.supplyDepotId,
+          );
+        if (
+          action.targetHouseId === null ||
+          !house ||
+          action.targetLocationId === null ||
+          action.supplyUnits === null ||
+          action.supplyUnits <= 0 ||
+          house.treasuryAmount == null ||
+          house.treasuryIsEstimate === true ||
+          (action.supplyDepotId !== null &&
+            (!depot ||
+              depot.houseId !== action.targetHouseId ||
+              depot.locationId !== action.targetLocationId))
+        ) {
+          errors.push("Supply procurement requires a known house treasury, controlled depot location, and positive quantity.");
+        }
+        return;
+      }
+
       if (action.operation === "merge") {
         if (
           !formation ||
@@ -1491,7 +1541,7 @@ function validateAction(
         errors.push("The military order requires an existing formation.");
         return;
       }
-      if (formation.status !== "available") {
+      if (formation.status !== "available" && action.operation !== "resupply") {
         errors.push("The formation is not available for a new military order.");
         return;
       }
@@ -1522,9 +1572,11 @@ function validateAction(
             route.originLocationId !== formation.locationId ||
             route.destinationLocationId !== action.targetLocationId ||
             route.catalogStatus !== "available" ||
-            route.largeArmyDays == null
+            route.largeArmyDays == null ||
+            (formation.supplyStatus !== undefined &&
+              formation.supplyStatus !== "supplied")
           ) {
-            errors.push("Army movement requires a known origin, destination, and available large-army route estimate.");
+            errors.push("Army movement requires a known large-army route and adequate recorded provisions.");
           }
           return;
         }
@@ -1537,6 +1589,27 @@ function validateAction(
             targetFormation.locationId !== formation.locationId
           ) {
             errors.push("Combat requires opposing formations at the same known location.");
+          }
+          return;
+        case "intercept":
+          if (
+            !targetFormation ||
+            targetFormation.id === formation.id ||
+            action.targetLocationId === null ||
+            targetFormation.status !== "marching"
+          ) {
+            errors.push("Interception requires a moving target formation and a recorded interception location.");
+          }
+          return;
+        case "reinforce":
+          if (
+            !targetFormation ||
+            targetFormation.id === formation.id ||
+            action.targetLocationId === null ||
+            formation.locationId !== action.targetLocationId ||
+            targetFormation.locationId !== action.targetLocationId
+          ) {
+            errors.push("Reinforcement requires a co-located target at a known location.");
           }
           return;
         case "invest_siege":
@@ -1552,6 +1625,15 @@ function validateAction(
             errors.push("Ending a siege requires the formation at the besieged location.");
           }
           return;
+        case "relieve_siege":
+          if (
+            action.targetLocationId === null ||
+            formation.locationId !== action.targetLocationId ||
+            !targetFormation
+          ) {
+            errors.push("Relief requires a formation at the siege location and a target besieger.");
+          }
+          return;
         case "split":
           if (
             action.troopStrength === null ||
@@ -1562,16 +1644,38 @@ function validateAction(
           }
           return;
         case "resupply":
-          if (
+          if (action.supplyDepotId !== null) {
+            const depot = simulated.militarySupplyDepots?.find((candidate) =>
+              candidate.id === action.supplyDepotId,
+            );
+            if (
+              !depot ||
+              formation.locationId === null ||
+              !["available", "marching", "retreating", "besieging"].includes(formation.status) ||
+              depot.locationId !== formation.locationId ||
+              formation.supplyUnits === null ||
+              formation.supplyCapacityUnits === null ||
+              action.supplyUnits === null ||
+              action.supplyUnits <= 0 ||
+              action.supplyUnits > depot.supplyUnits ||
+              formation.supplyUnits + action.supplyUnits > formation.supplyCapacityUnits
+            ) {
+              errors.push("Depot resupply requires known co-located stock and sufficient formation capacity.");
+            }
+          } else if (
             !targetFormation ||
             targetFormation.id === formation.id ||
             formation.locationId === null ||
             targetFormation.locationId !== formation.locationId ||
+            !["available", "marching", "retreating", "besieging"].includes(targetFormation.status) ||
             formation.supplyUnits === null ||
             targetFormation.supplyUnits === null ||
+            targetFormation.supplyCapacityUnits === null ||
             action.supplyUnits === null ||
             action.supplyUnits <= 0 ||
-            action.supplyUnits > formation.supplyUnits
+            action.supplyUnits > formation.supplyUnits ||
+            targetFormation.supplyUnits + action.supplyUnits >
+              targetFormation.supplyCapacityUnits
           ) {
             errors.push("Resupply requires co-located formations and a known transferable supply stock.");
           }
