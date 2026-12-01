@@ -2470,7 +2470,7 @@ begin
                 'primary', new.turn_number
               )
               on conflict do nothing;
-          end;
+          end if;
           insert into public.military_engagement_participants (
             engagement_id, formation_id, side, joined_turn
           )
