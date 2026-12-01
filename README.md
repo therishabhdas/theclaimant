@@ -206,29 +206,31 @@ factors are gameplay assumptions, not canonical military facts; it is not yet a
 full contextual adjudicator and does not model tactical decisions, terrain,
 weather, equipment, intelligence, casualties beyond the current formula,
 retreat, captures, surrender in field combat, or controlled uncertainty.
-Sieges persist investment, duration, lifting, and surrender records, but do not
-yet simulate containment, defender provisions or attrition, breaches, negotiated
-terms, relief operations, or a progression toward capture. Assault orders use
-the current combat resolver and do not simulate breach mechanics.
+Sieges persist investment, duration, lifting, surrender, and assault-progress
+records. Breaches advance only through the assault formula and are not
+automatically captured. Defender supply reserves remain unknown unless separately
+recorded; the system does not invent canonical defender supplies or starvation
+outcomes. It does not simulate negotiated surrender, captives, or commander loss.
 
-Interception records a moving target and creates a pending engagement
-that is battle-adjudicated on a subsequent turn. Reinforcements join a
-recorded unresolved engagement and are included once by participant identity;
-their arrival timing is persisted. Sieges track turns, defender reserve depletion,
-morale loss, assault progress and breaches where defender or siege state is
-recorded. Relief forces create an actual relief battle; the siege is lifted only
-when the relief force wins, and no territorial control changes from movement,
-investment or battle alone. Canonical terrain, weather, equipment and garrison
-fortifications remain unknown unless separately recorded.
+Interception requires the interceptor and moving formation to have the same
+recorded current location and for the moving army to have a valid in-progress
+route toward the requested destination. Current location data cannot support
+an exact route-point position, so the engine records the shared known location
+and never teleports armies to an unconfirmed destination. Reinforcements join
+only when co-located and are counted only at or after their persisted
+`joined_turn`; duplicate participant rows are ignored. A pending engagement is
+resolved by the database on a later turn. Relief forces create an actual relief
+battle; the siege is lifted only when the relief force wins. Canonical terrain,
+weather, equipment and garrison fortifications remain unknown unless separately
+recorded.
 
 Battles do not automatically change territorial control; only a validated
 siege-surrender or other authoritative territorial outcome transfers it.
 Formation recruitment from
 completed musters, splitting, merging, known-supply transfers, and disbandment
-are persisted, but the system does not yet model a full recruitment economy or
-preserve unknown composition as known information. These gaps mean the military
-simulation is not yet a complete implementation of the PR5 remediation
-acceptance criteria.
+are persisted, but the system does not yet model a full recruitment economy or canonically
+verified combat equipment. Unknown composition remains unknown and is never
+converted into a fabricated known value.
 
 Existing character-scoped prompts show public formations plus formations
 commanded by, or mustered by, the acting character; the master turn resolver

@@ -1596,9 +1596,11 @@ function validateAction(
             !targetFormation ||
             targetFormation.id === formation.id ||
             action.targetLocationId === null ||
-            targetFormation.status !== "marching"
+            targetFormation.status !== "marching" ||
+            formation.locationId === null ||
+            targetFormation.locationId !== formation.locationId
           ) {
-            errors.push("Interception requires a moving target formation and a recorded interception location.");
+            errors.push("Interception requires a moving target at the interceptor's shared recorded location.");
           }
           return;
         case "reinforce":

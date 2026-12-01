@@ -682,37 +682,129 @@ begin
     raise exception 'Contextual combat did not calculate and persist bounded casualties without changing territory.';
   end if;
 
-  insert into public.military_engagements (
-    world_state_id, turn_number, engagement_type, location_id,
-    first_formation_id, second_formation_id, primary_formation_id,
-    opposing_formation_id, outcome, resolved
+  update public.military_formations as formation
+  set status = 'marching',
+      location_id = origin_location_id
+  where formation.id = muster_formation_id;
+  insert into public.military_movements (
+    world_state_id, formation_id, route_option_id,
+    origin_location_id, destination_location_id, duration_days,
+    elapsed_days, departure_turn, status
   )
   values (
-    1, next_turn, 'interception', siege_location_id,
-    contextual_attacker_id, contextual_defender_id,
-    contextual_attacker_id, contextual_defender_id,
-    'pending', false
+    1, muster_formation_id, route_id, origin_location_id,
+    destination_location_id, 14, 7, next_turn, 'in_progress'
   )
-  returning id into engagement_id;
+  on conflict do nothing;
+  update public.military_formations as formation
+  set location_id = origin_location_id,
+      status = 'available'
+  where formation.id = besieger_formation_id;
+
+  insert into public.gameplay_npc_orders (
+    world_state_id, turn_number, character_id, action_data,
+    resolution_status, military_outcome
+  )
+  values (
+    1, next_turn + 1, actor_ids[1],
+    jsonb_build_array(jsonb_build_object(
+      'type', 'military_action', 'actorCharacterId', actor_ids[1],
+      'operation', 'intercept', 'formationId', besieger_formation_id,
+      'targetFormationId', muster_formation_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'routeOptionId', route_id, 'troopStrength', null, 'supplyUnits', null,
+      'supplyDepotId', null, 'details', 'Real-path interception regression.',
+      'isPublic', false
+    )),
+    'accepted',
+    jsonb_build_object(
+      'actorCharacterId', actor_ids[1], 'result', 'executed',
+      'consequence', 'The real interception attempt is recorded.',
+      'effects', '[]'::jsonb
+    )
+  )
+  on conflict do nothing;
+  insert into public.gameplay_npc_orders (
+    world_state_id, turn_number, character_id, action_data,
+    resolution_status, military_outcome
+  )
+  values (
+    1, next_turn + 1, actor_ids[2],
+    jsonb_build_array(jsonb_build_object(
+      'type', 'military_action', 'actorCharacterId', actor_ids[2],
+      'operation', 'reinforce', 'formationId', contextual_attacker_id,
+      'targetFormationId', besieger_formation_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
+      'supplyDepotId', null, 'details', 'Real-path reinforcement regression.',
+      'isPublic', false
+    )),
+    'accepted',
+    jsonb_build_object(
+      'actorCharacterId', actor_ids[2], 'result', 'executed',
+      'consequence', 'The real reinforcement attempt is recorded.',
+      'effects', '[]'::jsonb
+    )
+  )
+  on conflict do nothing;
+
+  insert into public.gameplay_npc_orders (
+    world_state_id, turn_number, character_id, action_data,
+    resolution_status, military_outcome
+  )
+  values (
+    1, next_turn + 1, actor_ids[3],
+    jsonb_build_array(jsonb_build_object(
+      'type', 'military_action', 'actorCharacterId', actor_ids[3],
+      'operation', 'reinforce', 'formationId', contextual_attacker_id,
+      'targetFormationId', besieger_formation_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
+      'supplyDepotId', null, 'details', 'Duplicate reinforcement attempt.',
+      'isPublic', false
+    )),
+    'accepted',
+    jsonb_build_object(
+      'actorCharacterId', actor_ids[3], 'result', 'executed',
+      'consequence', 'The duplicate attempt must not duplicate participation.',
+      'effects', '[]'::jsonb
+    )
+  )
+  on conflict do nothing;
+
+  update public.world_state set turn_number = next_turn + 1 where id = 1;
+
+  select engagement.id into engagement_id
+  from public.military_engagements as engagement
+  where engagement.world_state_id = 1
+    and engagement.turn_number = next_turn + 1
+    and engagement.engagement_type = 'interception'
+  order by engagement.id desc
+  limit 1;
+
+  if engagement_id is null then
+    raise exception 'A real intercept order did not create a pending engagement.';
+  end if;
 
   insert into public.military_engagement_participants (
     engagement_id, formation_id, side, joined_turn
   )
-  values
-    (engagement_id, contextual_attacker_id, 'primary', next_turn),
-    (engagement_id, contextual_defender_id, 'opposing', next_turn),
-    (engagement_id, contextual_attacker_id, 'primary', next_turn)
+  values (
+    engagement_id, contextual_defender_id, 'opposing',
+    next_turn + 3
+  )
   on conflict do nothing;
 
   if (
     select count(*)
     from public.military_engagement_participants as participant
     where participant.engagement_id = engagement_id
-  ) <> 2 then
-    raise exception 'Duplicate reinforcement participation duplicated a formation.';
+      and participant.formation_id = contextual_attacker_id
+  ) <> 1 then
+    raise exception 'Duplicate reinforcement execution duplicated participation.';
   end if;
 
-  update public.world_state set turn_number = next_turn + 1 where id = 1;
+  update public.world_state set turn_number = next_turn + 2 where id = 1;
 
   if not exists (
     select 1
@@ -724,9 +816,13 @@ begin
     select 1
     from public.military_battles as battle
     where battle.world_state_id = 1
-      and battle.location_id = siege_location_id
-      and battle.attacker_formation_id = contextual_attacker_id
-      and battle.defender_formation_id = contextual_defender_id
+      and battle.location_id = (
+        select engagement.location_id
+        from public.military_engagements as engagement
+        where engagement.id = engagement_id
+      )
+      and battle.attacker_formation_id = besieger_formation_id
+      and battle.defender_formation_id = muster_formation_id
   ) then
     raise exception 'Interception did not resolve into a persisted authoritative battle.';
   end if;

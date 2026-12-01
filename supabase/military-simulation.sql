@@ -1003,6 +1003,7 @@ begin
       join public.military_formations as force
         on force.id = participant.formation_id
       where participant.engagement_id = engagement_row.id
+        and participant.joined_turn <= new.turn_number
         and force.status not in ('surrendered', 'disbanded', 'destroyed')
         and force.troop_strength > 0
       order by participant.id
@@ -1059,6 +1060,7 @@ begin
         join public.military_formations as force
           on force.id = participant.formation_id
         where participant.engagement_id = engagement_row.id
+          and participant.joined_turn <= new.turn_number
           and force.troop_strength > 0
         order by participant.id
         for update of force
@@ -1126,6 +1128,7 @@ begin
           join public.military_formations as force
             on force.id = participant.formation_id
           where participant.engagement_id = engagement_row.id
+            and participant.joined_turn <= new.turn_number
             and participant.side = 'primary'
         )
       );
@@ -1137,6 +1140,7 @@ begin
           join public.military_formations as force
             on force.id = participant.formation_id
           where participant.engagement_id = engagement_row.id
+            and participant.joined_turn <= new.turn_number
             and participant.side = 'opposing'
         )
       );
@@ -1161,6 +1165,7 @@ begin
           ) from public.military_engagement_participants as participant
            where participant.engagement_id = engagement_row.id),
           'reinforcementAware', true,
+          'joinedTurnAware', true,
           'unsupportedFactors', jsonb_build_array(
             'terrain', 'weather', 'equipment', 'tactics',
             'intelligence', 'commanderCapability'
@@ -2341,6 +2346,9 @@ begin
           and formation.status = 'available'
           and target_formation.status = 'marching'
           and order_row.action ->> 'targetLocationId' is not null
+          and formation.location_id is not null
+          and target_formation.location_id is not null
+          and formation.location_id = target_formation.location_id
           and exists (
             select 1
             from public.military_movements as movement
@@ -2348,6 +2356,9 @@ begin
               and movement.status = 'in_progress'
               and movement.destination_location_id =
                 (order_row.action ->> 'targetLocationId')::smallint
+              and movement.origin_location_id = formation.location_id
+              and movement.origin_location_id = target_formation.location_id
+              and movement.elapsed_days < movement.duration_days
               and movement.departure_turn < new.turn_number
           )
           and effects_count = 0 then
@@ -2360,8 +2371,6 @@ begin
           update public.military_formations as force
           set status = 'engaged',
               readiness_status = 'committed',
-              location_id =
-                (order_row.action ->> 'targetLocationId')::smallint,
               updated_turn = new.turn_number,
               updated_at = now()
           where force.id in (formation.id, target_formation.id);
@@ -2372,7 +2381,7 @@ begin
           )
           values (
             new.id, new.turn_number, 'interception',
-            (order_row.action ->> 'targetLocationId')::smallint,
+            formation.location_id,
             formation.id, target_formation.id, 'pending',
             jsonb_build_array(
               jsonb_build_object(
@@ -2392,16 +2401,21 @@ begin
           values
             (engagement_battle_id, formation.id, 'primary', new.turn_number),
             (engagement_battle_id, target_formation.id, 'opposing', new.turn_number)
-          on conflict do nothing;
+          on conflict (engagement_id, formation_id)
+          do update set joined_turn =
+            least(military_engagement_participants.joined_turn, excluded.joined_turn);
+          on conflict (engagement_id, formation_id)
+          do update set joined_turn =
+            least(military_engagement_participants.joined_turn, excluded.joined_turn);
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'interception',
             'firstFormationId', formation.id,
             'secondFormationId', target_formation.id,
-            'locationId', (order_row.action ->> 'targetLocationId')::smallint,
+            'locationId', formation.location_id,
             'result', 'The moving formation was intercepted and both forces are engaged.'
           ));
           v_execution_status := 'executed';
-          v_consequence := 'The interception engaged the moving formation at the recorded destination approach; the battle resolver must adjudicate a subsequent attack.';
+          v_consequence := 'The interception engaged the moving formation at their shared recorded current location; no unconfirmed route-point position was assumed.';
         end if;
 
       when order_row.action ->> 'operation' = 'reinforce' then
@@ -2474,7 +2488,9 @@ begin
               end,
               new.turn_number
           )
-          on conflict do nothing;
+          on conflict (engagement_id, formation_id)
+          do update set joined_turn =
+            least(military_engagement_participants.joined_turn, excluded.joined_turn);
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'reinforcement',
             'formationId', formation.id,
@@ -2591,7 +2607,6 @@ begin
           values
             (engagement_battle_id, formation.id, 'primary', new.turn_number),
             (engagement_battle_id, target_formation.id, 'opposing', new.turn_number)
-          on conflict do nothing;
           update public.military_sieges as siege
           set relief_formation_id = formation.id,
               updated_at = now()

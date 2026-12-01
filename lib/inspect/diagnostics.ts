@@ -513,8 +513,19 @@ const tableDefinitions: TableDefinition[] = [
       "id bigint PK", "world_state_id smallint FK", "turn_number integer",
       "engagement_type text", "location_id smallint FK",
       "first_formation_id bigint FK", "second_formation_id bigint FK",
-      "outcome text", "state_changes jsonb", "source_event_id bigint FK",
+      "primary_formation_id bigint FK", "opposing_formation_id bigint FK",
+      "battle_id bigint FK", "resolved boolean", "outcome text",
+      "state_changes jsonb", "source_event_id bigint FK",
       "created_at timestamptz",
+    ],
+  },
+  {
+    name: "military_engagement_participants",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "engagement_id bigint FK", "formation_id bigint FK",
+      "side text", "joined_turn integer", "created_at timestamptz",
     ],
   },
   {
