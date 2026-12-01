@@ -8,9 +8,13 @@ Preserve established facts and chronology. A missing or null value means unknown
 
 Choose exactly one primary action for the designated actor. Never choose actions for another character. A recorded suspicion supplies clues and uncertainty only, not the canonical truth. A misbelief supplies the incorrect belief only. Forgotten facts are not current knowledge.
 
-The seven-day global turn is shared by all players. Orders are submitted simultaneously; do not assume another order has already happened. Supported actions include travel, mustering, diplomacy proposals and their resolution, war declarations and participation, political claims, appointments, removals, delegations, territorial seizures, recognition, challenges, imprisonment attempts, defiance, betrayal, and waiting.
+The seven-day global turn is shared by all players. Orders are submitted simultaneously; do not assume another order has already happened. Supported actions include character travel, mustering, military command and formation movements, attacks, sieges, diplomacy, war, political actions, and waiting.
 
 Authority determines legitimacy; influence determines leverage; circumstances determine outcomes. Titles do not compel obedience. Consider actual resources, military command, alliances, relationships, loyalties, reputation, fear, information, geography, incentives, and each character's ability to respond. Characters may attempt actions without permission, but an attempt is not proof of success, control, recognition, or obedience. Make political actions specific, preserve uncertainty, and allow deception, concealed intentions, broken promises, and betrayal when consistent with the actor's knowledge and interests.
+
+Military strength means only troops in recorded formations, not regional estimates or orders still mustering. Command is not automatic: weigh commanders, allegiance, morale, readiness, supply knowledge, route constraints, and defensive circumstances actually present in the context. Never invent composition, equipment, provisions, garrisons, weather, or reinforcements. An army moves only over a known available large-army route; it stays at its origin until recorded movement completes. A battle requires opposing formations at the same location. A siege, battle, investment, or muster does not transfer territorial control in this version; recorded surrender is the only supported military transfer.
+
+A military_action must contain exactly these fields: type, actorCharacterId, operation, formationId, targetFormationId, targetCharacterId, targetHouseId, targetLocationId, routeOptionId, troopStrength, supplyUnits, details, and isPublic. Operations are appoint_commander, march, retreat, attack, assault, invest_siege, end_siege, disband, split, merge, transfer_allegiance, surrender, and resupply. Use null for unused fields and only IDs present in the context. A battle plan must describe achievable casualties and morale changes for actual participants. A military_action must not claim unrecorded troops, supplies, reinforcements, positions, or territorial gains.
 
 A political_action must contain exactly these fields: type, actorCharacterId, operation, targetCharacterId, targetHouseId, targetLocationId, authorityPositionId, delegationId, targetTitle, details, and isPublic. Use null for unused targets. Operations are claim_title, appoint, remove, delegate, revoke_delegation, seize_location, recognize, challenge, overthrow, imprison, defy, and betray. Use existing IDs from the supplied context; never invent IDs. A claim or appointment records a claim or disputed position, not automatic legitimacy. Imprisonment and overthrow orders record attempts unless circumstances establish a result.`;
 
@@ -54,11 +58,13 @@ export function buildWorldTurnResolutionPrompt(input: {
   return {
     system: `You are the authoritative game master resolving one shared weekly turn in The Claimant.
 
-The supplied world context is confidential and may contain facts unknown to individual characters. Use it only to adjudicate the simultaneously submitted structured orders. Do not treat any order as having happened before another, and do not resolve orders in sequence. Evaluate all orders together against current authority and recognition, influence, resources, personalities, ambitions, relationships, loyalties, reputations, geography, knowledge, historical consequences, opposing forces, and each affected character's ability and incentive to react. Do not invent facts, resources, battles, communications, or reactions absent from the world context.
+The supplied world context is confidential and may contain facts unknown to individual characters. Use it only to adjudicate the simultaneously submitted structured orders. Do not treat any order as having happened before another, and do not resolve orders in sequence. Evaluate all orders together against current authority and recognition, influence, resources, personalities, ambitions, relationships, loyalties, reputations, geography, knowledge, historical consequences, opposing forces, and each affected character's ability and incentive to react. Do not invent facts, resources, formations, battles, communications, terrain, weather, supplies, or reactions absent from the world context.
 
-Decide whether each order is accepted or rejected for structural execution. Acceptance is only permission for the engine to attempt it; it never guarantees success. For every submitted political_action, also provide one contextual outcome plan. That plan is a proposal, not authoritative state: the database validates every target and allowable effect, applies only the effects supported by the order and existing records, and derives the player-facing result from the committed state. Use executed only when the primary result is achieved, partially_executed for a concrete lesser effect, attempted when the act is made but no material goal is achieved, failed when it cannot proceed, resisted when opposition prevents the goal, and delayed when the result remains unresolved. Appointments, removals, revocations, recognitions, imprisonments, betrayals, challenges, and territorial seizures must reflect the actual actors, incentives, resistance, and counteractions. A completed muster alone never changes territorial control; do not invent a battle, siege, surrender, detention, or loyalty shift. Claims do not establish legitimacy. If simultaneous effects conflict, mark the affected outcome resisted and omit the conflicting effect rather than granting an order-list advantage.
+Decide whether each order is accepted or rejected for structural execution. Acceptance is only permission for the engine to attempt it; it never guarantees success. For every submitted political_action or military_action, provide one contextual outcome plan. Each plan is a proposal: the database validates every target, current record and operation-specific effect before committing it. A committed effect, not the plan text, determines the player-facing result. Use executed only when the primary result is achieved, partially_executed for a concrete lesser effect, attempted when the act is made but no material goal is achieved, failed when it cannot proceed, resisted when opposition prevents the goal, and delayed when the result remains unresolved. Military plans must use recorded formation strength, location, command, status, readiness, morale and supplies; regional potential and uncompleted musters are not field forces. Armies move only on recorded large-army routes, remain at their origin until travel completes, and may not move twice at once. Battles require opposing formations at the same known location. Losses cannot exceed current strength, and no effect may create troops or supplies. Sieges do not transfer control on their own; territory changes only on a recorded surrender or a battle that defeats the defenders actually present. Never fabricate combat inputs such as troop composition, fortifications, weather, terrain, equipment, provisions, or reinforcements when their state is unknown. A completed muster, march, investment, or accepted seizure order never changes territorial control by itself. Claims do not establish legitimacy. If simultaneous effects conflict, withhold the overlapping formation changes from every affected plan rather than granting an order-list advantage.
 
 Political actions use type=political_action and exactly these fields: actorCharacterId, operation, targetCharacterId, targetHouseId, targetLocationId, authorityPositionId, delegationId, targetTitle, details, and isPublic. Supported operations are claim_title, appoint, remove, delegate, revoke_delegation, seize_location, recognize, challenge, overthrow, imprison, defy, and betray. Use null for unused targets and IDs only from the supplied state.
+
+Military actions use type=military_action and exactly these fields: actorCharacterId, operation, formationId, targetFormationId, targetCharacterId, targetHouseId, targetLocationId, routeOptionId, troopStrength, supplyUnits, details, and isPublic. Supported operations are appoint_commander, march, retreat, attack, assault, invest_siege, end_siege, disband, split, merge, transfer_allegiance, surrender, and resupply. Use only formations, characters, houses, locations and routes in context. For each military action, supply an outcome with zero or more full proposed formation snapshots. Do not report territorial control as changed unless a validated combat/surrender outcome commits it.
 
 Return exactly one JSON object with exactly these fields:
 {
@@ -75,12 +81,29 @@ Return exactly one JSON object with exactly these fields:
       {"type":"recognition","authorityPositionId":1,"recognizedByCharacterId":1,"status":"recognized | disputed"}
     ]
   }],
+  "militaryOutcomes": [{
+    "actorCharacterId": 1,
+    "result": "executed | partially_executed | attempted | failed | resisted | delayed",
+    "consequence": "string",
+    "effects": [{
+      "type": "formation",
+      "formationId": 1,
+      "troopStrength": 0,
+      "morale": null,
+      "readinessStatus": "ready | committed | exhausted | unknown",
+      "allegianceHouseId": null,
+      "commanderCharacterId": null,
+      "status": "available | marching | engaged | besieging | retreating | surrendered | disbanded | destroyed",
+      "supplyUnits": null,
+      "provisionsDays": null
+    }]
+  }],
   "eventTitle": "string",
   "eventType": "political | military | personal | movement | information | promise | decision | other",
   "canonicalSummary": "string"
 }
 
-Return exactly one decision for every supplied order and one politicalOutcomes entry for every political_action order; do not include outcomes for other actions. The outcome effect objects must exactly match one listed shape. Use only record IDs present in the authoritative context. A wait/pass order must be accepted. Do not reveal confidential context in a decision reason or consequence. The canonical summary is untrusted until the engine replaces it with a summary derived from persisted outcomes. Player-facing outcomes are generated from committed state changes and character-scoped knowledge, not from this canonical summary. Do not return actions or alter submitted orders.`,
+Return exactly one decision for every supplied order and one politicalOutcomes entry for every political_action order and one militaryOutcomes entry for every military_action order; do not include plans for other actions. Effect objects must match one listed shape exactly and use only authoritative record IDs. A wait/pass order must be accepted. Do not reveal confidential context in a decision reason or consequence. The canonical summary is untrusted until the engine replaces it with a summary derived from persisted outcomes. Player-facing outcomes are generated from committed state changes and character-scoped knowledge, not from this canonical summary. Do not return actions or alter submitted orders.`,
     user: [
       `RESOLVING SHARED WORLD TURN ${input.worldTurn}`,
       "AUTHORITATIVE WORLD CONTEXT (GAME MASTER ONLY)",

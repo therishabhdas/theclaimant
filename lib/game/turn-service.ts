@@ -11,6 +11,7 @@ import {
   GameActionValidationError,
   parseStructuredGameTurn,
   parseStructuredWorldTurnResolution,
+  reconcileMilitaryOutcomeConflicts,
   reconcilePoliticalOutcomeConflicts,
   simulateSimultaneousWorldTurn,
   type DiplomacyRelationType,
@@ -18,6 +19,7 @@ import {
   type EnginePoliticalDelegation,
   type EnginePoliticalPosition,
   type EngineJourney,
+  type EngineMilitaryFormation,
   type EngineMusterOrder,
   type EngineRoute,
   type EngineSnapshot,
@@ -193,7 +195,7 @@ async function loadEngineSnapshot(
   const [assignmentRows, stateRows, characterRows, assignments, houses, routeRows,
     routeLegRows, edgeRows, journeyRows, participantRows, estimateRows, ruleRows, musterRows, diplomacyRows,
     warRows, warParticipantRows, locationRows, politicalPositionRows,
-    politicalDelegationRows] = await Promise.all([
+    politicalDelegationRows, militaryFormationRows] = await Promise.all([
     userId === null
       ? Promise.resolve([])
       : readRows(
@@ -216,7 +218,7 @@ async function loadEngineSnapshot(
     readRows(client.from("houses").select("id, region_id"), "houses"),
     readRows(
       client.from("travel_route_options")
-        .select("id, origin_location_id, destination_location_id, catalog_status, mounted_party_days, foot_party_days"),
+        .select("id, origin_location_id, destination_location_id, catalog_status, mounted_party_days, foot_party_days, large_army_days"),
       "travel route options",
     ),
     readRows(
@@ -253,7 +255,7 @@ async function loadEngineSnapshot(
     ),
     readRows(
       client.from("game_muster_orders")
-        .select("id, house_id, region_id, force_size, required_days, elapsed_days, status"),
+        .select("id, house_id, region_id, assembly_location_id, force_size, required_days, elapsed_days, status"),
       "military muster orders",
     ),
     readRows(
@@ -280,6 +282,11 @@ async function loadEngineSnapshot(
     readRows(
       client.from("political_delegations").select("id, status"),
       "political delegations",
+    ),
+    readRows(
+      client.from("military_formations")
+        .select("id, allegiance_house_id, troop_strength, location_id, status, supply_units"),
+      "military formations",
     ),
   ]);
 
@@ -410,6 +417,7 @@ async function loadEngineSnapshot(
         mounted_party: nullableNumberField(row, "mounted_party_days", "travel route"),
         foot_party: nullableNumberField(row, "foot_party_days", "travel route"),
       },
+      largeArmyDays: nullableNumberField(row, "large_army_days", "travel route"),
     };
   });
 
@@ -475,6 +483,23 @@ async function loadEngineSnapshot(
       status: status as EnginePoliticalDelegation["status"],
     };
   });
+  const militaryFormations: EngineMilitaryFormation[] = militaryFormationRows.map((row) => {
+    const status = stringField(row, "status", "military formation");
+    if (![
+      "available", "marching", "engaged", "besieging", "retreating",
+      "surrendered", "disbanded", "destroyed",
+    ].includes(status)) {
+      throw new Error("A military formation has an unsupported status.");
+    }
+    return {
+      id: numberField(row, "id", "military formation"),
+      allegianceHouseId: nullableNumberField(row, "allegiance_house_id", "military formation"),
+      troopStrength: numberField(row, "troop_strength", "military formation"),
+      locationId: nullableNumberField(row, "location_id", "military formation"),
+      status: status as EngineMilitaryFormation["status"],
+      supplyUnits: nullableNumberField(row, "supply_units", "military formation"),
+    };
+  });
 
   const state = stateRows[0];
   const snapshot: EngineSnapshot = {
@@ -509,6 +534,7 @@ async function loadEngineSnapshot(
         id: numberField(row, "id", "muster order"),
         houseId: numberField(row, "house_id", "muster order"),
         regionId: numberField(row, "region_id", "muster order"),
+        assemblyLocationId: nullableNumberField(row, "assembly_location_id", "muster order"),
         forceSize: numberField(row, "force_size", "muster order"),
         requiredDays: numberField(row, "required_days", "muster order"),
         elapsedDays: numberField(row, "elapsed_days", "muster order"),
@@ -523,6 +549,7 @@ async function loadEngineSnapshot(
     })),
     politicalPositions,
     politicalDelegations,
+    militaryFormations,
   };
   return { snapshot, characterId };
 }
@@ -805,6 +832,9 @@ export async function resolveGlobalWorldTurn(
     const expectedPoliticalActorIds = allOrders.flatMap((order) =>
       order.action.type === "political_action" ? [order.actorCharacterId] : []
     );
+    const expectedMilitaryActorIds = allOrders.flatMap((order) =>
+      order.action.type === "military_action" ? [order.actorCharacterId] : []
+    );
     const checkpoint = claim.checkpoint;
     let resolution;
     const checkpointHasPoliticalOutcomes =
@@ -813,7 +843,10 @@ export async function resolveGlobalWorldTurn(
       !Array.isArray(checkpoint) &&
       Array.isArray((checkpoint as Record<string, unknown>).politicalOutcomes) &&
       ((checkpoint as Record<string, unknown>).politicalOutcomes as unknown[]).length ===
-        expectedPoliticalActorIds.length;
+        expectedPoliticalActorIds.length &&
+      Array.isArray((checkpoint as Record<string, unknown>).militaryOutcomes) &&
+      ((checkpoint as Record<string, unknown>).militaryOutcomes as unknown[]).length ===
+        expectedMilitaryActorIds.length;
     if (
       checkpoint !== null &&
       checkpoint !== undefined &&
@@ -823,6 +856,7 @@ export async function resolveGlobalWorldTurn(
         checkpoint,
         expectedActorIds,
         expectedPoliticalActorIds,
+        expectedMilitaryActorIds,
       );
     } else {
       const prompt = await loadGroqWorldTurnResolutionPrompt({
@@ -833,6 +867,7 @@ export async function resolveGlobalWorldTurn(
         prompt,
         expectedActorIds,
         expectedPoliticalActorIds,
+        expectedMilitaryActorIds,
       );
       heartbeat.assertActive();
       const { error: checkpointError } = await client.rpc("save_game_turn_checkpoint", {
@@ -849,6 +884,9 @@ export async function resolveGlobalWorldTurn(
       ...resolution,
       politicalOutcomes: reconcilePoliticalOutcomeConflicts(
         resolution.politicalOutcomes,
+      ),
+      militaryOutcomes: reconcileMilitaryOutcomeConflicts(
+        resolution.militaryOutcomes,
       ),
     };
     heartbeat.assertActive();
@@ -886,6 +924,13 @@ export async function resolveGlobalWorldTurn(
       ...(expectedPoliticalActorIds.includes(result.actorCharacterId)
         ? {
             politicalOutcome: resolution.politicalOutcomes.find(
+              (outcome) => outcome.actorCharacterId === result.actorCharacterId,
+            ),
+          }
+        : {}),
+      ...(expectedMilitaryActorIds.includes(result.actorCharacterId)
+        ? {
+            militaryOutcome: resolution.militaryOutcomes.find(
               (outcome) => outcome.actorCharacterId === result.actorCharacterId,
             ),
           }

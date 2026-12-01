@@ -32,15 +32,16 @@ const GAME_ACTION_CONTRACT = `Return one JSON object with exactly these fields:
 
 Each action must use exactly one of these shapes:
 - {"type":"move","actorCharacterId":1,"routeOptionId":1,"destinationLocationId":1,"partyType":"mounted_party | foot_party","partySize":1}
-- {"type":"muster","actorCharacterId":1,"regionId":1,"forceSize":1,"ruleId":1}
+- {"type":"muster","actorCharacterId":1,"regionId":1,"forceSize":1,"ruleId":1,"assemblyLocationId":1}
 - {"type":"diplomacy_propose","actorCharacterId":1,"targetHouseId":1,"relationType":"alliance | rivalry | marriage | hostage | treaty | promise | fealty | neutrality | other","terms":"string"}
 - {"type":"diplomacy_resolve","actorCharacterId":1,"diplomacyRecordId":1,"status":"active | broken | fulfilled | ended"}
 - {"type":"war_declare","actorCharacterId":1,"targetHouseId":1,"name":"string","summary":"string"}
 - {"type":"war_join","actorCharacterId":1,"warId":1,"side":"string"}
+- {"type":"military_action","actorCharacterId":1,"operation":"appoint_commander | march | retreat | attack | assault | invest_siege | end_siege | disband | split | merge | transfer_allegiance | surrender | resupply","formationId":1,"targetFormationId":1,"targetCharacterId":1,"targetHouseId":1,"targetLocationId":1,"routeOptionId":1,"troopStrength":1,"supplyUnits":1,"details":"string","isPublic":false}
 - {"type":"political_action","actorCharacterId":1,"operation":"claim_title | appoint | remove | delegate | revoke_delegation | seize_location | recognize | challenge | overthrow | imprison | defy | betray","targetCharacterId":1,"targetHouseId":1,"targetLocationId":1,"authorityPositionId":1,"delegationId":1,"targetTitle":"string or null","details":"string","isPublic":false}
 - {"type":"wait","actorCharacterId":1,"reason":"string"}
 
-Use only numeric IDs present in the supplied campaign state. For political_action, every target field is required and unused target fields must be null; targetTitle is a string for claim_title and appoint, otherwise null. Treat actions as proposals for contextual adjudication, not facts already completed. Include at least one action; use "wait" if no state-changing action is justified. Do not output markdown or additional properties.`;
+Use only numeric IDs present in the supplied campaign state. For political_action and military_action, every target field is required and unused target fields must be null. A military formation's current status, actual strength, location, command, readiness, and known supplies are authoritative; do not infer them from regional potential or an accepted muster. Use an existing route with a large-army duration for marches. Treat actions as proposals for contextual adjudication, not facts already completed. Include at least one action; use "wait" if no state-changing action is justified. Do not output markdown or additional properties.`;
 
 export async function inferStructuredGameTurn(
   prompt: GroqGamePrompt,
@@ -78,6 +79,7 @@ export async function inferStructuredWorldTurnResolution(
   prompt: GroqGamePrompt,
   expectedActorIds: number[],
   expectedPoliticalActorIds: number[],
+  expectedMilitaryActorIds: number[],
 ): Promise<StructuredWorldTurnResolution> {
   const completion = await createGroqClient().chat.completions.create({
     model: GROQ_MODEL,
@@ -106,5 +108,6 @@ export async function inferStructuredWorldTurnResolution(
     generated,
     expectedActorIds,
     expectedPoliticalActorIds,
+    expectedMilitaryActorIds,
   );
 }

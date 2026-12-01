@@ -116,6 +116,10 @@ type QueryResponse = {
   error: { message: string } | null;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function readRows(
   query: PromiseLike<QueryResponse>,
   table: string,
@@ -265,6 +269,7 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     warParticipants,
     regionalMilitaryEstimates,
     militaryMusterRules,
+    largeArmyRoutes,
     worldFinancialRecords,
     diplomacy,
     eventCharacters,
@@ -279,6 +284,12 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     politicalActionOutcomes,
     politicalDetentions,
     characterPoliticalInfluence,
+    militaryFormations,
+    militaryMovements,
+    militaryBattles,
+    militarySieges,
+    militaryFormationHistory,
+    militaryActionOutcomes,
     player,
   ] = await Promise.all([
     readFile(join(process.cwd(), "theclaimant_starting_reference.txt"), "utf8"),
@@ -321,6 +332,15 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     readRows(
       supabase.from("military_muster_rules").select("*"),
       "military muster rules",
+    ),
+    readRows(
+      supabase.from("travel_route_options")
+        .select(
+          "id, origin_location_id, destination_location_id, catalog_status, " +
+          "large_army_days, confidence_level, route_constraints, direction_note",
+        )
+        .not("large_army_days", "is", null),
+      "large-army routes",
     ),
     readRows(
       supabase.from("world_financial_records").select("*"),
@@ -366,8 +386,80 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
       supabase.from("character_political_influence").select("*"),
       "character political influence",
     ),
+    readRows(
+      supabase.from("military_formations").select("*")
+        .in("status", ["available", "marching", "engaged", "besieging", "retreating", "surrendered"]),
+      "military formations",
+    ),
+    readRows(
+      supabase.from("military_movements").select("*")
+        .eq("status", "in_progress"),
+      "military movements",
+    ),
+    readRows(
+      supabase.from("military_battles").select("*")
+        .order("created_at", { ascending: false }).limit(50),
+      "recent military battles",
+    ),
+    readRows(
+      supabase.from("military_sieges").select("*")
+        .eq("status", "invested"),
+      "active military sieges",
+    ),
+    readRows(
+      supabase.from("military_formation_history").select("*")
+        .order("created_at", { ascending: false }).limit(100),
+      "recent military formation history",
+    ),
+    readRows(
+      supabase.from("military_action_outcomes").select("*")
+        .order("created_at", { ascending: false }).limit(100),
+      "recent military action outcomes",
+    ),
     playerState,
   ]);
+  const largeArmyRouteRows = largeArmyRoutes.map((route) => {
+    if (!isRecord(route)) {
+      throw new Error("Supabase returned an invalid large-army route.");
+    }
+    return route;
+  });
+  const largeArmyRouteIds = largeArmyRouteRows.flatMap((route) =>
+    typeof route.id === "number" && Number.isSafeInteger(route.id) ? [route.id] : [],
+  );
+  const routeLegRows = largeArmyRouteIds.length > 0
+    ? await readRows(
+        supabase.from("travel_route_option_legs").select(
+          "route_option_id, sequence_number, route_edge_id, from_location_id, to_location_id",
+        ).in("route_option_id", largeArmyRouteIds),
+        "large-army route legs",
+      )
+    : [];
+  const largeArmyRouteLegRows = routeLegRows.map((leg) => {
+    if (!isRecord(leg)) {
+      throw new Error("Supabase returned an invalid large-army route leg.");
+    }
+    return leg;
+  });
+  const largeArmyRouteEdgeIds = [...new Set(largeArmyRouteLegRows.flatMap((leg) =>
+    typeof leg.route_edge_id === "number" && Number.isSafeInteger(leg.route_edge_id)
+      ? [leg.route_edge_id]
+      : [],
+  ))];
+  const routeEdgeRows = largeArmyRouteEdgeIds.length > 0
+    ? await readRows(
+        supabase.from("travel_route_edges").select(
+          "id, mode, availability_status, seasonal_status, is_blockaded, is_destroyed, requires_permission",
+        ).in("id", largeArmyRouteEdgeIds),
+        "large-army route conditions",
+      )
+    : [];
+  const largeArmyRouteEdgeRows = routeEdgeRows.map((edge) => {
+    if (!isRecord(edge)) {
+      throw new Error("Supabase returned an invalid large-army route condition.");
+    }
+    return edge;
+  });
 
   return buildWorldContext(startingReference, events, {
     worldState,
@@ -388,6 +480,20 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     warParticipants,
     regionalMilitaryEstimates,
     militaryMusterRules,
+    largeArmyRoutes: largeArmyRouteRows.map((route) => ({
+      ...route,
+      legs: largeArmyRouteLegRows
+        .filter((leg) => leg.route_option_id === route.id)
+        .sort((left, right) =>
+          Number(left.sequence_number) - Number(right.sequence_number),
+        )
+        .map((leg) => ({
+          ...leg,
+          conditions: largeArmyRouteEdgeRows.find((edge) =>
+            edge.id === leg.route_edge_id,
+          ) ?? null,
+        })),
+    })),
     worldFinancialRecords,
     diplomacy,
     eventCharacters,
@@ -402,6 +508,12 @@ export async function loadWorldContext(playerUserId?: string): Promise<string> {
     politicalActionOutcomes,
     politicalDetentions,
     characterPoliticalInfluence,
+    militaryFormations,
+    militaryMovements,
+    militaryBattles,
+    militarySieges,
+    militaryFormationHistory,
+    militaryActionOutcomes,
     playerState: player,
   });
 }

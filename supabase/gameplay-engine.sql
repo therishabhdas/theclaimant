@@ -42,6 +42,8 @@ create table if not exists public.game_muster_orders (
   house_id bigint not null references public.houses(id) on delete restrict,
   region_id smallint not null
     references public.world_regions(id) on delete restrict,
+  assembly_location_id smallint
+    references public.playable_locations(id) on delete set null,
   requested_by_character_id integer not null
     references public.playable_characters(id) on delete restrict,
   force_size integer not null check (force_size > 0),
@@ -54,6 +56,10 @@ create table if not exists public.game_muster_orders (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.game_muster_orders
+  add column if not exists assembly_location_id smallint
+    references public.playable_locations(id) on delete set null;
 
 create index if not exists game_muster_orders_region_status_idx
   on public.game_muster_orders (region_id, status);
@@ -448,8 +454,16 @@ begin
       v_region_id := (action ->> 'regionId')::smallint;
       force_size := (action ->> 'forceSize')::integer;
       v_rule_id := (action ->> 'ruleId')::bigint;
+      destination_id := nullif(action ->> 'assemblyLocationId', '')::smallint;
       if actor_house_id is null or force_size is null or force_size <= 0 then
         raise exception 'GAME_INVALID_ACTION: A muster requires a house and positive force size.';
+      end if;
+      if destination_id is not null and not exists (
+        select 1 from public.playable_locations as location
+        where location.id = destination_id
+          and location.world_region_id = v_region_id
+      ) then
+        raise exception 'GAME_INVALID_ACTION: The muster assembly point must be in the requested region.';
       end if;
       if not exists (
         select 1 from public.houses
@@ -491,11 +505,11 @@ begin
         raise exception 'GAME_INVALID_ACTION: The muster exceeds remaining regional capacity.';
       end if;
       insert into public.game_muster_orders (
-        world_state_id, house_id, region_id, requested_by_character_id,
+        world_state_id, house_id, region_id, assembly_location_id, requested_by_character_id,
         force_size, required_days, elapsed_days, status, created_turn
       )
       values (
-        1, actor_house_id, v_region_id, actor_id, force_size, v_required_days,
+        1, actor_house_id, v_region_id, destination_id, actor_id, force_size, v_required_days,
         0, 'mustering', world.turn_number
       )
       returning id into muster_order_id;
@@ -508,6 +522,7 @@ begin
         'structuredChange', jsonb_build_object(
           'muster_order_id', muster_order_id,
           'region_id', v_region_id,
+          'assembly_location_id', destination_id,
           'force_size', force_size,
           'required_days', v_required_days,
           'status', 'mustering'

@@ -80,7 +80,8 @@ const tableDefinitions: TableDefinition[] = [
       "id bigint PK", "request_id uuid", "world_state_id smallint FK",
       "turn_number integer", "user_id uuid", "character_id integer FK",
       "player_request text", "action_data jsonb", "resolution_status text",
-      "resolution_note text", "created_at timestamptz",
+      "resolution_note text", "resolution_outcome jsonb", "military_outcome jsonb",
+      "created_at timestamptz",
     ],
   },
   {
@@ -90,7 +91,8 @@ const tableDefinitions: TableDefinition[] = [
     columns: [
       "world_state_id smallint PK/FK", "turn_number integer PK",
       "character_id integer PK/FK", "action_data jsonb", "resolution_status text",
-      "resolution_note text", "created_at timestamptz", "updated_at timestamptz",
+      "resolution_note text", "resolution_outcome jsonb", "military_outcome jsonb",
+      "created_at timestamptz", "updated_at timestamptz",
     ],
   },
   {
@@ -384,8 +386,84 @@ const tableDefinitions: TableDefinition[] = [
     ],
   },
   {
+    name: "military_formations",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "world_state_id smallint FK", "source_muster_order_id bigint FK",
+      "formation_name text", "formation_type text", "house_id bigint FK",
+      "allegiance_house_id bigint FK", "commander_character_id integer FK",
+      "region_id smallint FK", "location_id smallint FK", "troop_strength integer",
+      "composition jsonb", "composition_status text", "morale numeric",
+      "readiness_status text", "status text", "supply_units integer",
+      "provisions_days numeric", "is_public boolean", "source_event_id bigint FK",
+      "created_turn integer", "updated_turn integer", "created_at timestamptz",
+      "updated_at timestamptz",
+    ],
+  },
+  {
+    name: "military_movements",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "world_state_id smallint FK", "formation_id bigint FK",
+      "route_option_id bigint FK", "origin_location_id smallint FK",
+      "destination_location_id smallint FK", "duration_days integer",
+      "elapsed_days integer", "departure_turn integer", "arrival_turn integer",
+      "status text", "state_note text", "source_event_id bigint FK",
+      "created_at timestamptz", "updated_at timestamptz",
+    ],
+  },
+  {
+    name: "military_battles",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "world_state_id smallint FK", "turn_number integer",
+      "location_id smallint FK", "attacker_formation_id bigint FK",
+      "defender_formation_id bigint FK", "battle_type text", "outcome text",
+      "attacker_losses integer", "defender_losses integer", "state_changes jsonb",
+      "source_event_id bigint FK", "created_at timestamptz",
+    ],
+  },
+  {
+    name: "military_sieges",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "world_state_id smallint FK", "location_id smallint FK",
+      "besieger_formation_id bigint FK", "defender_house_id bigint FK",
+      "status text", "turns_invested integer", "supply_status text",
+      "progress numeric", "started_turn integer", "ended_turn integer",
+      "source_event_id bigint FK", "created_at timestamptz", "updated_at timestamptz",
+    ],
+  },
+  {
+    name: "military_formation_history",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "formation_id bigint FK", "world_state_id smallint FK",
+      "turn_number integer", "changed_by_character_id integer FK",
+      "change_type text", "old_state jsonb", "new_state jsonb",
+      "source_event_id bigint FK", "created_at timestamptz",
+    ],
+  },
+  {
+    name: "military_action_outcomes",
+    group: "Military simulation",
+    hideRowCount: true,
+    columns: [
+      "id bigint PK", "world_state_id smallint FK", "turn_number integer",
+      "actor_character_id integer FK", "operation text", "action_data jsonb",
+      "resolution_plan jsonb", "order_accepted boolean", "execution_status text",
+      "consequence text", "state_changes jsonb", "source_event_id bigint FK",
+      "created_at timestamptz",
+    ],
+  },
+  {
     name: "regional_military_estimates",
-    group: "Military and finance",
+    group: "Military reference",
     columns: [
       "id bigint PK", "world_state_id smallint FK", "region_id smallint FK",
       "force_name text", "force_type text", "minimum_strength integer",
@@ -397,7 +475,7 @@ const tableDefinitions: TableDefinition[] = [
   },
   {
     name: "military_muster_rules",
-    group: "Military and finance",
+    group: "Military reference",
     columns: [
       "id bigint PK", "world_state_id smallint FK", "region_id smallint FK",
       "reference_key text", "rule_name text", "force_type text", "minimum_days integer",

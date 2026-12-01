@@ -177,6 +177,35 @@ For an existing database, apply the current versions of
 political-authority migration so non-political commits and political attempts
 are routed through their respective atomic resolution paths.
 
+After those scripts, apply
+[`supabase/military-simulation.sql`](./supabase/military-simulation.sql).
+It creates persistent formations, army movements, battle and siege records,
+formation history, and military action outcomes. Only completed muster orders
+become formations; regional estimates remain potential, and unknown composition,
+morale, location, and supply data stay unknown. Military actions are simultaneous
+attempts. The resolver validates proposed changes against current formations,
+known large-army routes, co-location, available supplies, and actual siege
+records. A march does not move an army until its route duration elapses, battle
+losses cannot exceed current strength, and military territorial control changes
+only after a validated surrender. This version does not simulate unsupported
+weather, terrain, equipment, garrison strength, automatic supply attrition,
+interception, or battle-driven occupation; it leaves those circumstances
+unknown rather than fabricating them.
+
+The military migration adds formations and movement, commander and allegiance
+changes, splitting and merging, combat, siege investment and lifting, surrender,
+disbandment, and transfers of known supplies. Existing character-scoped prompts
+show public formations plus formations commanded by, or mustered by, the acting
+character; the master turn resolver receives the authoritative state.
+The diagnostics inspector includes the formation, movement, battle, siege,
+history, and outcome tables. Run the focused engine suite with
+`npm run test:game`; SQL migrations should be applied in a disposable Supabase
+project before deployment. The rollback-only
+[`supabase/tests/military-simulation.test.sql`](./supabase/tests/military-simulation.test.sql)
+regression exercises completed muster conversion, non-teleporting movement,
+simultaneous formation conflicts, casualty bounds, siege investment without
+control transfer, and control history after surrender.
+
 The scripts create the workbook-backed route graph, linked route alternatives
 and legs, waypoint and source records, travel assumptions, and campaign
 journey tables, and archive the workbook rows. They expect the 30 workbook

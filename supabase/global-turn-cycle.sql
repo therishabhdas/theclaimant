@@ -116,6 +116,7 @@ create table if not exists public.gameplay_turn_orders (
     check (resolution_status in ('pending', 'accepted', 'rejected', 'pass')),
   resolution_note text,
   resolution_outcome jsonb,
+  military_outcome jsonb,
   created_at timestamptz not null default now(),
   unique (world_state_id, turn_number, user_id),
   unique (world_state_id, turn_number, character_id),
@@ -143,6 +144,7 @@ create table if not exists public.gameplay_npc_orders (
     check (resolution_status in ('pending', 'proposed', 'accepted', 'rejected', 'pass')),
   resolution_note text,
   resolution_outcome jsonb,
+  military_outcome jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   primary key (world_state_id, turn_number, character_id)
@@ -152,6 +154,10 @@ alter table public.gameplay_turn_orders
   add column if not exists resolution_outcome jsonb;
 alter table public.gameplay_npc_orders
   add column if not exists resolution_outcome jsonb;
+alter table public.gameplay_turn_orders
+  add column if not exists military_outcome jsonb;
+alter table public.gameplay_npc_orders
+  add column if not exists military_outcome jsonb;
 
 create table if not exists public.gameplay_turn_resolutions (
   id bigint generated always as identity primary key,
@@ -1038,8 +1044,24 @@ begin
         or jsonb_array_length(decision_row -> 'politicalOutcome' -> 'effects') > 12 then
         raise exception 'GAME_INVALID_REQUEST: A political order requires a valid contextual outcome plan.';
       end if;
+    elsif action_data -> 0 ->> 'type' = 'military_action' then
+      if jsonb_typeof(decision_row -> 'militaryOutcome') is distinct from 'object'
+        or decision_row -> 'militaryOutcome' ->> 'actorCharacterId' <> actor_id::text
+        or decision_row -> 'militaryOutcome' ->> 'result' not in (
+          'executed', 'partially_executed', 'attempted', 'failed', 'resisted', 'delayed'
+        )
+        or length(trim(coalesce(
+          decision_row -> 'militaryOutcome' ->> 'consequence', ''
+        ))) = 0
+        or length(decision_row -> 'militaryOutcome' ->> 'consequence') > 1200
+        or jsonb_typeof(decision_row -> 'militaryOutcome' -> 'effects') is distinct from 'array'
+        or jsonb_array_length(decision_row -> 'militaryOutcome' -> 'effects') > 8 then
+        raise exception 'GAME_INVALID_REQUEST: A military order requires a valid contextual outcome plan.';
+      end if;
     elsif decision_row ? 'politicalOutcome' then
       raise exception 'GAME_INVALID_REQUEST: Only political orders may include political outcome plans.';
+    elsif decision_row ? 'militaryOutcome' then
+      raise exception 'GAME_INVALID_REQUEST: Only military orders may include military outcome plans.';
     end if;
 
     if action_data -> 0 ->> 'type' = 'wait' then
@@ -1056,7 +1078,8 @@ begin
     update public.gameplay_turn_orders
     set resolution_status = decision_status,
         resolution_note = decision_row ->> 'reason',
-        resolution_outcome = decision_row -> 'politicalOutcome'
+    resolution_outcome = decision_row -> 'politicalOutcome',
+    military_outcome = decision_row -> 'militaryOutcome'
     where world_state_id = 1
       and turn_number = p_turn_number
       and character_id = actor_id;
@@ -1064,6 +1087,7 @@ begin
     set resolution_status = decision_status,
         resolution_note = decision_row ->> 'reason',
         resolution_outcome = decision_row -> 'politicalOutcome',
+        military_outcome = decision_row -> 'militaryOutcome',
         updated_at = now()
     where world_state_id = 1
       and turn_number = p_turn_number
@@ -1086,14 +1110,14 @@ begin
     where order_row.world_state_id = 1
       and order_row.turn_number = p_turn_number
       and order_row.resolution_status = 'accepted'
-      and order_row.action_data -> 0 ->> 'type' <> 'political_action'
+      and order_row.action_data -> 0 ->> 'type' not in ('political_action', 'military_action')
     union all
     select npc.character_id as actor_id, npc.action_data -> 0 as action
     from public.gameplay_npc_orders as npc
     where npc.world_state_id = 1
       and npc.turn_number = p_turn_number
       and npc.resolution_status = 'accepted'
-      and npc.action_data -> 0 ->> 'type' <> 'political_action'
+      and npc.action_data -> 0 ->> 'type' not in ('political_action', 'military_action')
   ) as accepted;
   committed_actions := coalesce(committed_actions, '[]'::jsonb);
 
@@ -1183,6 +1207,33 @@ begin
         execution_status := 'attempted';
         outcome_summary :=
           'The order was accepted as an attempt; no political outcome was recorded.';
+      end if;
+    elsif original_action ->> 'type' = 'military_action' then
+      select military.execution_status, military.consequence, military.state_changes
+      into political_outcome
+      from public.military_action_outcomes as military
+      where military.world_state_id = 1
+        and military.turn_number = p_turn_number
+        and military.actor_character_id = actor_id;
+
+      if found then
+        execution_status := political_outcome.execution_status;
+        action_executed := political_outcome.execution_status in (
+          'executed', 'partially_executed'
+        );
+        outcome_summary := political_outcome.consequence;
+        actor_state_changes := jsonb_build_array(jsonb_build_object(
+          'changeType', 'military_action_outcome',
+          'description', political_outcome.consequence,
+          'structuredChange', jsonb_build_object(
+            'executionStatus', political_outcome.execution_status,
+            'stateChanges', political_outcome.state_changes
+          )
+        ));
+      else
+        execution_status := 'attempted';
+        outcome_summary :=
+          'The military order was accepted as an attempt; no military outcome was recorded.';
       end if;
     elsif decision_status = 'rejected' then
       execution_status := 'failed';

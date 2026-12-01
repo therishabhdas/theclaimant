@@ -53,12 +53,29 @@ export const POLITICAL_ACTION_OPERATIONS = [
   "betray",
 ] as const;
 
+export const MILITARY_ACTION_OPERATIONS = [
+  "appoint_commander",
+  "march",
+  "retreat",
+  "attack",
+  "assault",
+  "invest_siege",
+  "end_siege",
+  "disband",
+  "split",
+  "merge",
+  "transfer_allegiance",
+  "surrender",
+  "resupply",
+] as const;
+
 export type GameEventType = (typeof GAME_EVENT_TYPES)[number];
 export type SupportedTurnEventType = (typeof SUPPORTED_TURN_EVENT_TYPES)[number];
 export type DiplomacyRelationType = (typeof DIPLOMACY_RELATION_TYPES)[number];
 export type TravelPartyType = "mounted_party" | "foot_party";
 export type DiplomacyStatus = "proposed" | "active" | "broken" | "fulfilled" | "ended";
 export type WarStatus = "active" | "ended" | "suspended" | "rumored";
+export type MilitaryActionOperation = (typeof MILITARY_ACTION_OPERATIONS)[number];
 
 export type GameAction =
   | {
@@ -75,6 +92,7 @@ export type GameAction =
       regionId: number;
       forceSize: number;
       ruleId: number;
+      assemblyLocationId: number | null;
     }
   | {
       type: "diplomacy_propose";
@@ -112,6 +130,21 @@ export type GameAction =
       authorityPositionId: number | null;
       delegationId: number | null;
       targetTitle: string | null;
+      details: string;
+      isPublic: boolean;
+    }
+  | {
+      type: "military_action";
+      actorCharacterId: number;
+      operation: MilitaryActionOperation;
+      formationId: number | null;
+      targetFormationId: number | null;
+      targetCharacterId: number | null;
+      targetHouseId: number | null;
+      targetLocationId: number | null;
+      routeOptionId: number | null;
+      troopStrength: number | null;
+      supplyUnits: number | null;
       details: string;
       isPublic: boolean;
     }
@@ -178,9 +211,44 @@ export type PoliticalActionResolution = {
   effects: PoliticalResolutionEffect[];
 };
 
+export type MilitaryResolutionEffect = {
+  type: "formation";
+  formationId: number;
+  troopStrength: number;
+  morale: number | null;
+  readinessStatus: "ready" | "committed" | "exhausted" | "unknown";
+  allegianceHouseId: number | null;
+  commanderCharacterId: number | null;
+  status:
+    | "available"
+    | "marching"
+    | "engaged"
+    | "besieging"
+    | "retreating"
+    | "surrendered"
+    | "disbanded"
+    | "destroyed";
+  supplyUnits: number | null;
+  provisionsDays: number | null;
+};
+
+export type MilitaryActionResolution = {
+  actorCharacterId: number;
+  result:
+    | "executed"
+    | "partially_executed"
+    | "attempted"
+    | "failed"
+    | "resisted"
+    | "delayed";
+  consequence: string;
+  effects: MilitaryResolutionEffect[];
+};
+
 export type StructuredWorldTurnResolution = {
   decisions: WorldTurnOrderDecision[];
   politicalOutcomes: PoliticalActionResolution[];
+  militaryOutcomes: MilitaryActionResolution[];
   eventTitle: string;
   eventType: SupportedTurnEventType;
   canonicalSummary: string;
@@ -216,6 +284,7 @@ export type EngineRoute = {
   blocked: boolean;
   permissionRequired: boolean;
   partyDays: Partial<Record<TravelPartyType, number | null>>;
+  largeArmyDays?: number | null;
 };
 
 export type EngineJourney = {
@@ -237,6 +306,7 @@ export type EngineMusterOrder = {
   id: number;
   houseId: number;
   regionId: number;
+  assemblyLocationId: number | null;
   forceSize: number;
   requiredDays: number;
   elapsedDays: number;
@@ -280,6 +350,15 @@ export type EngineLocation = {
   regionId: number | null;
 };
 
+export type EngineMilitaryFormation = {
+  id: number;
+  allegianceHouseId: number | null;
+  troopStrength: number;
+  locationId: number | null;
+  status: MilitaryResolutionEffect["status"];
+  supplyUnits: number | null;
+};
+
 export type EngineSnapshot = {
   revision: number;
   turnNumber: number;
@@ -306,6 +385,7 @@ export type EngineSnapshot = {
   locations?: EngineLocation[];
   politicalPositions?: EnginePoliticalPosition[];
   politicalDelegations?: EnginePoliticalDelegation[];
+  militaryFormations?: EngineMilitaryFormation[];
 };
 
 export type GameTurnResult = {
@@ -396,11 +476,26 @@ function parseAction(value: unknown, index: number): GameAction {
       };
     case "muster":
       if (
-        !hasExactKeys(value, ["type", "actorCharacterId", "regionId", "forceSize", "ruleId"]) ||
+        (!hasExactKeys(value, [
+          "type",
+          "actorCharacterId",
+          "regionId",
+          "forceSize",
+          "ruleId",
+        ]) && !hasExactKeys(value, [
+          "type",
+          "actorCharacterId",
+          "regionId",
+          "forceSize",
+          "ruleId",
+          "assemblyLocationId",
+        ])) ||
         !isPositivePgInteger(value.actorCharacterId) ||
         !isPositiveSmallint(value.regionId) ||
         !isPositivePgInteger(value.forceSize) ||
-        !isPositiveInteger(value.ruleId)
+        !isPositiveInteger(value.ruleId) ||
+        (Object.hasOwn(value, "assemblyLocationId") &&
+          !isNullablePositivePgInteger(value.assemblyLocationId))
       ) {
         throw new Error(`Action ${index + 1} has an invalid shape.`);
       }
@@ -410,6 +505,9 @@ function parseAction(value: unknown, index: number): GameAction {
         regionId: value.regionId,
         forceSize: value.forceSize,
         ruleId: value.ruleId,
+        assemblyLocationId: isNullablePositivePgInteger(value.assemblyLocationId)
+          ? value.assemblyLocationId
+          : null,
       };
     case "diplomacy_propose":
       if (
@@ -528,6 +626,55 @@ function parseAction(value: unknown, index: number): GameAction {
         details: value.details.trim(),
         isPublic: value.isPublic,
       };
+    case "military_action":
+      if (
+        !hasExactKeys(value, [
+          "type",
+          "actorCharacterId",
+          "operation",
+          "formationId",
+          "targetFormationId",
+          "targetCharacterId",
+          "targetHouseId",
+          "targetLocationId",
+          "routeOptionId",
+          "troopStrength",
+          "supplyUnits",
+          "details",
+          "isPublic",
+        ]) ||
+        !isPositivePgInteger(value.actorCharacterId) ||
+        !isOneOf(value.operation, MILITARY_ACTION_OPERATIONS) ||
+        !isNullablePositivePgInteger(value.formationId) ||
+        !isNullablePositivePgInteger(value.targetFormationId) ||
+        !isNullablePositivePgInteger(value.targetCharacterId) ||
+        !isNullablePositivePgInteger(value.targetHouseId) ||
+        !isNullablePositivePgInteger(value.targetLocationId) ||
+        !isNullablePositivePgInteger(value.routeOptionId) ||
+        !(value.troopStrength === null ||
+          (isPositivePgInteger(value.troopStrength) && value.troopStrength <= 2_147_483_647)) ||
+        !(value.supplyUnits === null ||
+          (isPositivePgInteger(value.supplyUnits) && value.supplyUnits <= 2_147_483_647)) ||
+        !isText(value.details, 2000) ||
+        typeof value.isPublic !== "boolean"
+      ) {
+        throw new Error(`Action ${index + 1} has an invalid shape.`);
+      }
+      return {
+        type: "military_action",
+        actorCharacterId: value.actorCharacterId,
+        operation: value.operation,
+        formationId: value.formationId,
+        targetFormationId: value.targetFormationId,
+        targetCharacterId: value.targetCharacterId,
+        targetHouseId: value.targetHouseId,
+        targetLocationId: value.targetLocationId,
+        routeOptionId: value.routeOptionId,
+        troopStrength: value.troopStrength,
+        supplyUnits: value.supplyUnits,
+        details: value.details.trim(),
+        isPublic: value.isPublic,
+      };
     case "wait":
       if (
         !hasExactKeys(value, ["type", "actorCharacterId", "reason"]) ||
@@ -574,12 +721,14 @@ export function parseStructuredWorldTurnResolution(
   value: unknown,
   expectedActorIds: number[],
   expectedPoliticalActorIds: number[] = [],
+  expectedMilitaryActorIds: number[] = [],
 ): StructuredWorldTurnResolution {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, [
       "decisions",
       "politicalOutcomes",
+      "militaryOutcomes",
       "eventTitle",
       "eventType",
       "canonicalSummary",
@@ -590,7 +739,9 @@ export function parseStructuredWorldTurnResolution(
     !Array.isArray(value.decisions) ||
     value.decisions.length !== expectedActorIds.length ||
     !Array.isArray(value.politicalOutcomes) ||
-    value.politicalOutcomes.length !== expectedPoliticalActorIds.length
+    value.politicalOutcomes.length !== expectedPoliticalActorIds.length ||
+    !Array.isArray(value.militaryOutcomes) ||
+    value.militaryOutcomes.length !== expectedMilitaryActorIds.length
   ) {
     throw new Error("The generated world-turn resolution has an invalid response shape.");
   }
@@ -769,9 +920,116 @@ export function parseStructuredWorldTurnResolution(
     throw new Error("The generated world-turn resolution omitted a political outcome.");
   }
 
+  const expectedMilitary = new Set(expectedMilitaryActorIds);
+  const seenMilitary = new Set<number>();
+  const militaryOutcomes = value.militaryOutcomes.map((entry) => {
+    if (
+      !isRecord(entry) ||
+      !hasExactKeys(entry, ["actorCharacterId", "result", "consequence", "effects"]) ||
+      !isPositivePgInteger(entry.actorCharacterId) ||
+      !expectedMilitary.has(entry.actorCharacterId) ||
+      seenMilitary.has(entry.actorCharacterId) ||
+      !isOneOf(entry.result, [
+        "executed",
+        "partially_executed",
+        "attempted",
+        "failed",
+        "resisted",
+        "delayed",
+      ]) ||
+      !isText(entry.consequence, 1200) ||
+      !Array.isArray(entry.effects) ||
+      entry.effects.length > 8
+    ) {
+      throw new Error("The generated world-turn resolution contains an invalid military outcome.");
+    }
+    seenMilitary.add(entry.actorCharacterId);
+    const effects = entry.effects.map((effect) => {
+      if (
+        !isRecord(effect) ||
+        !hasExactKeys(effect, [
+          "type",
+          "formationId",
+          "troopStrength",
+          "morale",
+          "readinessStatus",
+          "allegianceHouseId",
+          "commanderCharacterId",
+          "status",
+          "supplyUnits",
+          "provisionsDays",
+        ]) ||
+        effect.type !== "formation" ||
+        !isPositiveInteger(effect.formationId) ||
+        !Number.isSafeInteger(effect.troopStrength) ||
+        (effect.troopStrength as number) < 0 ||
+        (effect.troopStrength as number) > 2_147_483_647 ||
+        !(effect.morale === null ||
+          (typeof effect.morale === "number" &&
+            Number.isFinite(effect.morale) &&
+            effect.morale >= 0 &&
+            effect.morale <= 100)) ||
+        !isOneOf(effect.readinessStatus, ["ready", "committed", "exhausted", "unknown"]) ||
+        !isNullablePositivePgInteger(effect.allegianceHouseId) ||
+        !isNullablePositivePgInteger(effect.commanderCharacterId) ||
+        !isOneOf(effect.status, [
+          "available",
+          "marching",
+          "engaged",
+          "besieging",
+          "retreating",
+          "surrendered",
+          "disbanded",
+          "destroyed",
+        ]) ||
+        !(effect.supplyUnits === null ||
+          (typeof effect.supplyUnits === "number" &&
+            Number.isSafeInteger(effect.supplyUnits) &&
+            effect.supplyUnits >= 0 &&
+            effect.supplyUnits <= 2_147_483_647)) ||
+        !(effect.provisionsDays === null ||
+          (typeof effect.provisionsDays === "number" &&
+            Number.isFinite(effect.provisionsDays) &&
+            effect.provisionsDays >= 0 &&
+            effect.provisionsDays <= 365))
+      ) {
+        throw new Error("The generated military formation effect is invalid.");
+      }
+      return {
+        type: "formation" as const,
+        formationId: effect.formationId,
+        troopStrength: effect.troopStrength as number,
+        morale: effect.morale,
+        readinessStatus: effect.readinessStatus,
+        allegianceHouseId: effect.allegianceHouseId,
+        commanderCharacterId: effect.commanderCharacterId,
+        status: effect.status,
+        supplyUnits: effect.supplyUnits,
+        provisionsDays: effect.provisionsDays,
+      };
+    });
+    const formationIds = new Set<number>();
+    for (const effect of effects) {
+      if (formationIds.has(effect.formationId)) {
+        throw new Error("The generated military outcome contains multiple effects for one formation.");
+      }
+      formationIds.add(effect.formationId);
+    }
+    return {
+      actorCharacterId: entry.actorCharacterId,
+      result: entry.result,
+      consequence: entry.consequence.trim(),
+      effects,
+    };
+  });
+  if (seenMilitary.size !== expectedMilitary.size) {
+    throw new Error("The generated world-turn resolution omitted a military outcome.");
+  }
+
   return {
     decisions,
     politicalOutcomes,
+    militaryOutcomes,
     eventTitle: value.eventTitle.trim(),
     eventType: value.eventType,
     canonicalSummary: value.canonicalSummary.trim(),
@@ -813,6 +1071,38 @@ export function reconcilePoliticalOutcomeConflicts(
       ...outcome,
       result: effects.length === 0 ? "resisted" : "partially_executed",
       consequence: `${outcome.consequence} ${unresolved} conflicting political effect(s) were resisted; no order received priority.`,
+      effects,
+    };
+  });
+}
+
+export function reconcileMilitaryOutcomeConflicts(
+  outcomes: MilitaryActionResolution[],
+): MilitaryActionResolution[] {
+  const actorsByFormation = new Map<number, Set<number>>();
+  for (const outcome of outcomes) {
+    for (const effect of outcome.effects) {
+      const actors = actorsByFormation.get(effect.formationId) ?? new Set<number>();
+      actors.add(outcome.actorCharacterId);
+      actorsByFormation.set(effect.formationId, actors);
+    }
+  }
+  const contestedFormations = new Set(
+    [...actorsByFormation.entries()]
+      .filter(([, actors]) => actors.size > 1)
+      .map(([formationId]) => formationId),
+  );
+  if (contestedFormations.size === 0) return outcomes;
+  return outcomes.map((outcome) => {
+    const effects = outcome.effects.filter(
+      (effect) => !contestedFormations.has(effect.formationId),
+    );
+    const contestedCount = outcome.effects.length - effects.length;
+    if (contestedCount === 0) return outcome;
+    return {
+      ...outcome,
+      result: effects.length === 0 ? "resisted" : "partially_executed",
+      consequence: `${outcome.consequence} ${contestedCount} conflicting formation change(s) were withheld; no order received priority.`,
       effects,
     };
   });
@@ -941,6 +1231,15 @@ function validateAction(
         errors.push(`Muster rule ${action.ruleId} does not apply to region ${action.regionId}.`);
         return;
       }
+      if (action.assemblyLocationId != null) {
+        const assemblyLocation = simulated.locations?.find(
+          (location) => location.id === action.assemblyLocationId,
+        );
+        if (!assemblyLocation || assemblyLocation.regionId !== action.regionId) {
+          errors.push("The muster assembly location must be a known location in the selected region.");
+          return;
+        }
+      }
       const committed = simulated.musterOrders
         .filter(
           (order) =>
@@ -959,6 +1258,7 @@ function validateAction(
         id: -(simulated.musterOrders.length + 1),
         houseId,
         regionId: action.regionId,
+        assemblyLocationId: action.assemblyLocationId ?? null,
         forceSize: action.forceSize,
         requiredDays,
         elapsedDays: 0,
@@ -1146,6 +1446,146 @@ function validateAction(
         case "betray":
           if (action.targetCharacterId === null && action.targetHouseId === null) {
             errors.push("A betrayal must identify a character or house.");
+          }
+          return;
+      }
+    }
+    case "military_action": {
+      const formation = action.formationId === null
+        ? null
+        : simulated.militaryFormations?.find((candidate) =>
+          candidate.id === action.formationId,
+        );
+      const targetFormation = action.targetFormationId === null
+        ? null
+        : simulated.militaryFormations?.find((candidate) =>
+          candidate.id === action.targetFormationId,
+        );
+      const targetLocationExists = action.targetLocationId === null ||
+        simulated.locations?.some((candidate) => candidate.id === action.targetLocationId) === true;
+      const commanderExists = action.targetCharacterId === null ||
+        simulated.characters.some((candidate) => candidate.id === action.targetCharacterId);
+
+      if (!targetLocationExists || !commanderExists) {
+        errors.push("The military action names a character or location that does not exist.");
+        return;
+      }
+
+      if (action.operation === "merge") {
+        if (
+          !formation ||
+          !targetFormation ||
+          formation.id === targetFormation.id ||
+          formation.allegianceHouseId !== targetFormation.allegianceHouseId ||
+          formation.locationId === null ||
+          formation.locationId !== targetFormation.locationId ||
+          formation.status !== "available" ||
+          targetFormation.status !== "available"
+        ) {
+          errors.push("Merging requires two available formations of the same allegiance at one known location.");
+        }
+        return;
+      }
+
+      if (!formation) {
+        errors.push("The military order requires an existing formation.");
+        return;
+      }
+      if (formation.status !== "available") {
+        errors.push("The formation is not available for a new military order.");
+        return;
+      }
+
+      switch (action.operation) {
+        case "appoint_commander":
+          if (action.targetCharacterId === null) {
+            errors.push("A command order requires a target commander.");
+          }
+          return;
+        case "transfer_allegiance":
+          if (
+            action.targetHouseId === null ||
+            !simulated.houses.some((house) => house.id === action.targetHouseId)
+          ) {
+            errors.push("An allegiance transfer requires an existing target house.");
+          }
+          return;
+        case "march":
+        case "retreat": {
+          const route = action.routeOptionId === null
+            ? null
+            : simulated.routes.find((candidate) => candidate.id === action.routeOptionId);
+          if (
+            !route ||
+            formation.locationId === null ||
+            action.targetLocationId === null ||
+            route.originLocationId !== formation.locationId ||
+            route.destinationLocationId !== action.targetLocationId ||
+            route.catalogStatus !== "available" ||
+            route.largeArmyDays == null
+          ) {
+            errors.push("Army movement requires a known origin, destination, and available large-army route estimate.");
+          }
+          return;
+        }
+        case "attack":
+        case "assault":
+          if (
+            !targetFormation ||
+            targetFormation.id === formation.id ||
+            formation.locationId === null ||
+            targetFormation.locationId !== formation.locationId
+          ) {
+            errors.push("Combat requires opposing formations at the same known location.");
+          }
+          return;
+        case "invest_siege":
+          if (
+            action.targetLocationId === null ||
+            formation.locationId !== action.targetLocationId
+          ) {
+            errors.push("A siege requires the formation to be at the target location.");
+          }
+          return;
+        case "end_siege":
+          if (action.targetLocationId === null || formation.locationId !== action.targetLocationId) {
+            errors.push("Ending a siege requires the formation at the besieged location.");
+          }
+          return;
+        case "split":
+          if (
+            action.troopStrength === null ||
+            action.troopStrength >= formation.troopStrength ||
+            action.troopStrength <= 0
+          ) {
+            errors.push("A split must leave positive strength in both resulting formations.");
+          }
+          return;
+        case "resupply":
+          if (
+            !targetFormation ||
+            targetFormation.id === formation.id ||
+            formation.locationId === null ||
+            targetFormation.locationId !== formation.locationId ||
+            formation.supplyUnits === null ||
+            targetFormation.supplyUnits === null ||
+            action.supplyUnits === null ||
+            action.supplyUnits <= 0 ||
+            action.supplyUnits > formation.supplyUnits
+          ) {
+            errors.push("Resupply requires co-located formations and a known transferable supply stock.");
+          }
+          return;
+        case "disband":
+          return;
+        case "surrender":
+          if (
+            !targetFormation ||
+            targetFormation.id === formation.id ||
+            targetFormation.locationId !== formation.locationId ||
+            action.targetLocationId !== formation.locationId
+          ) {
+            errors.push("Surrender requires a besieger formation at the surrendering formation's location.");
           }
           return;
       }

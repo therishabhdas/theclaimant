@@ -82,6 +82,7 @@ function findMentionedLocationIds(request: string, locations: Row[]) {
 function buildTravelContext(input: {
   actorCharacterId: number;
   actorLocationId: number | null;
+  militaryLocationIds: number[];
   request: string;
   locations: Row[];
   routes: Row[];
@@ -98,16 +99,21 @@ function buildTravelContext(input: {
     }),
   );
   const mentionedIds = findMentionedLocationIds(input.request, input.locations);
+  const knownOrigins = new Set([
+    ...(input.actorLocationId === null ? [] : [input.actorLocationId]),
+    ...input.militaryLocationIds,
+  ]);
   const routes = input.actorLocationId === null
+    && input.militaryLocationIds.length === 0
     ? []
     : input.routes.filter((route) => {
         const originId = numberField(route, "origin_location_id");
         const destinationId = numberField(route, "destination_location_id");
-        const otherId = originId === input.actorLocationId
-          ? destinationId
-          : originId;
+        const fromKnownOrigin = originId !== null && knownOrigins.has(originId);
+        const toKnownOrigin = destinationId !== null && knownOrigins.has(destinationId);
+        const otherId = fromKnownOrigin ? destinationId : originId;
         return (
-          (originId === input.actorLocationId || destinationId === input.actorLocationId) &&
+          (fromKnownOrigin || toKnownOrigin) &&
           (mentionedIds.size === 0 || otherId === null || mentionedIds.has(otherId))
         );
       });
@@ -146,6 +152,7 @@ function buildTravelContext(input: {
       catalogStatus: route.catalog_status,
       mountedPartyDays: route.mounted_party_days,
       footPartyDays: route.foot_party_days,
+      largeArmyDays: route.large_army_days,
       landOrSea: route.leg_modes,
       path: route.playable_path,
       routeConstraints: route.route_constraints,
@@ -238,6 +245,9 @@ export async function loadGroqCharacterPrompts(
     politicalRecognitions,
     politicalInfluence,
     musterOrders,
+    militaryFormations,
+    militaryMovements,
+    militarySieges,
   ] = await Promise.all([
     client.from("game_events").select(
       "id, occurred_at, world_date_label, event_type, title, public_summary, character_knowledge",
@@ -336,9 +346,24 @@ export async function loadGroqCharacterPrompts(
       "controlled_locations, known_leverage_facts",
     ).in("character_id", actorIds), "character political influence"),
     readRows(client.from("game_muster_orders").select(
-      "id, requested_by_character_id, region_id, force_size, required_days, " +
-      "elapsed_days, status",
+      "id, requested_by_character_id, region_id, assembly_location_id, force_size, " +
+      "required_days, elapsed_days, status",
     ).in("requested_by_character_id", actorIds), "character military orders"),
+    readRows(client.from("military_formations").select(
+      "id, source_muster_order_id, formation_name, formation_type, house_id, allegiance_house_id, " +
+      "commander_character_id, region_id, location_id, troop_strength, composition, " +
+      "composition_status, morale, readiness_status, status, supply_units, " +
+      "provisions_days, is_public",
+    ).in("status", ["available", "marching", "engaged", "besieging", "retreating", "surrendered"]),
+    "military formations"),
+    readRows(client.from("military_movements").select(
+      "id, formation_id, origin_location_id, destination_location_id, duration_days, " +
+      "elapsed_days, departure_turn, status",
+    ).eq("status", "in_progress"), "military movements"),
+    readRows(client.from("military_sieges").select(
+      "id, location_id, besieger_formation_id, defender_house_id, status, " +
+      "turns_invested, supply_status, progress, started_turn",
+    ).eq("status", "invested"), "active military sieges"),
   ]);
   if (eventResponse.error) {
     throw new Error(`Unable to load the game event log: ${eventResponse.error.message}`);
@@ -373,6 +398,16 @@ export async function loadGroqCharacterPrompts(
   const politicalRecognitionRows = politicalRecognitions;
   const politicalInfluenceRows = politicalInfluence;
   const musterOrderRows = musterOrders;
+  const militaryFormationRows = militaryFormations;
+  const militaryMovementRows = militaryMovements;
+  const militarySiegeRows = militarySieges;
+  const actorKnowsFormation = (formation: Row, characterId: number) =>
+    formation.is_public === true ||
+    numberField(formation, "commander_character_id") === characterId ||
+    musterOrderRows.some((order) =>
+      numberField(order, "requested_by_character_id") === characterId &&
+      numberField(order, "id") === numberField(formation, "source_muster_order_id"),
+    );
   const eventRows = eventResponse.data.map((event) => ({
     id: numberField(event, "id") ?? 0,
     occurredAt: stringField(event, "occurred_at") ?? "",
@@ -403,14 +438,23 @@ export async function loadGroqCharacterPrompts(
     }),
   );
   const originIds = [...new Set(
-    [...actorById.values()]
+    [
+      ...[...actorById.values()]
       .map((actor) => actor.locationId)
       .filter((id): id is number => id !== null),
+      ...militaryFormationRows
+        .filter((formation) => formation.is_public === true ||
+          [...actorById.keys()].some((characterId) =>
+            actorKnowsFormation(formation, characterId),
+          ))
+        .map((formation) => numberField(formation, "location_id"))
+        .filter((id): id is number => id !== null),
+    ],
   )];
   const routeBatches = await Promise.all(originIds.map((locationId) =>
     readRows(client.from("travel_route_options").select(
       "id, origin_location_id, destination_location_id, catalog_status, playable_path, " +
-      "leg_modes, mounted_party_days, foot_party_days, route_constraints",
+      "leg_modes, mounted_party_days, foot_party_days, large_army_days, route_constraints",
     ).or(
       `origin_location_id.eq.${locationId},destination_location_id.eq.${locationId}`,
     ), "routes from the acting character's location"),
@@ -559,6 +603,37 @@ export async function loadGroqCharacterPrompts(
     politicalAuthority: publicAuthority,
     publicDelegations,
     publicRecognitions,
+    publicMilitaryFormations: militaryFormationRows
+      .filter((formation) => formation.is_public === true)
+      .map((formation) => ({
+        ...pick(formation, [
+          "id", "formation_name", "formation_type", "troop_strength",
+          "composition", "composition_status", "morale", "readiness_status", "status",
+        ]),
+        allegiance:
+          houseNameById.get(numberField(formation, "allegiance_house_id") ?? -1) ?? null,
+        location: locationRows.find((location) =>
+          numberField(location, "id") === numberField(formation, "location_id"),
+        )?.name ?? null,
+      })),
+    publicMilitaryMovements: militaryMovementRows
+      .filter((movement) => militaryFormationRows.some((formation) =>
+        numberField(formation, "id") === numberField(movement, "formation_id") &&
+        formation.is_public === true,
+      ))
+      .map((movement) => pick(movement, [
+        "formation_id", "origin_location_id", "destination_location_id",
+        "duration_days", "elapsed_days", "departure_turn", "status",
+      ])),
+    publicMilitarySieges: militarySiegeRows
+      .filter((siege) => militaryFormationRows.some((formation) =>
+        numberField(formation, "id") === numberField(siege, "besieger_formation_id") &&
+        formation.is_public === true,
+      ))
+      .map((siege) => pick(siege, [
+        "location_id", "defender_house_id", "status", "turns_invested",
+        "supply_status", "progress", "started_turn",
+      ])),
     militaryEstimates: estimateRows.map((row) => pick(row, [
       "region_id", "force_name", "force_type", "minimum_strength",
       "maximum_strength", "confidence_level", "readiness_status", "summary",
@@ -674,9 +749,41 @@ export async function loadGroqCharacterPrompts(
       })(),
       militaryOrders: musterOrderRows.filter((row) =>
         numberField(row, "requested_by_character_id") === request.actorCharacterId,
-      ).map((row) => pick(row, [
-        "id", "region_id", "force_size", "required_days", "elapsed_days", "status",
-      ])),
+      ).map((row) => ({
+        ...pick(row, [
+          "id", "region_id", "assembly_location_id", "force_size",
+          "required_days", "elapsed_days", "status",
+        ]),
+        region: regionNameById.get(numberField(row, "region_id") ?? -1) ?? null,
+        assemblyLocation: locationRows.find((location) =>
+          numberField(location, "id") === numberField(row, "assembly_location_id"),
+        )?.name ?? null,
+      })),
+      militaryFormations: militaryFormationRows.filter((formation) =>
+        actorKnowsFormation(formation, request.actorCharacterId),
+      ).map((formation) => ({
+        ...pick(formation, [
+          "id", "formation_name", "formation_type", "troop_strength", "composition",
+          "composition_status", "morale", "readiness_status", "status", "supply_units",
+          "provisions_days",
+        ]),
+        house: houseNameById.get(numberField(formation, "house_id") ?? -1) ?? null,
+        allegiance:
+          houseNameById.get(numberField(formation, "allegiance_house_id") ?? -1) ?? null,
+        commander: characterRows.find((candidate) =>
+          numberField(candidate, "id") === numberField(formation, "commander_character_id"),
+        )?.display_name ?? null,
+        region: regionNameById.get(numberField(formation, "region_id") ?? -1) ?? null,
+        location: locationRows.find((location) =>
+          numberField(location, "id") === numberField(formation, "location_id"),
+        )?.name ?? null,
+        movement: militaryMovementRows.find((movement) =>
+          numberField(movement, "formation_id") === numberField(formation, "id"),
+        ) ?? null,
+        siege: militarySiegeRows.find((siege) =>
+          numberField(siege, "besieger_formation_id") === numberField(formation, "id"),
+        ) ?? null,
+      })),
       currentHouseResources: actorHouse
         ? pick(actorHouse, ["treasury_amount", "army_size"])
         : null,
@@ -705,6 +812,10 @@ export async function loadGroqCharacterPrompts(
     const travelContext = buildTravelContext({
       actorCharacterId: request.actorCharacterId,
       actorLocationId: actor.locationId,
+      militaryLocationIds: militaryFormationRows
+        .filter((formation) => actorKnowsFormation(formation, request.actorCharacterId))
+        .map((formation) => numberField(formation, "location_id"))
+        .filter((id): id is number => id !== null),
       request: request.playerRequest,
       locations: locationRows,
       routes: routeRows,
