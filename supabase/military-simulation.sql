@@ -2404,9 +2404,6 @@ begin
           on conflict (engagement_id, formation_id)
           do update set joined_turn =
             least(military_engagement_participants.joined_turn, excluded.joined_turn);
-          on conflict (engagement_id, formation_id)
-          do update set joined_turn =
-            least(military_engagement_participants.joined_turn, excluded.joined_turn);
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'interception',
             'firstFormationId', formation.id,
@@ -2606,7 +2603,7 @@ begin
           )
           values
             (engagement_battle_id, formation.id, 'primary', new.turn_number),
-            (engagement_battle_id, target_formation.id, 'opposing', new.turn_number)
+            (engagement_battle_id, target_formation.id, 'opposing', new.turn_number);
           update public.military_sieges as siege
           set relief_formation_id = formation.id,
               updated_at = now()

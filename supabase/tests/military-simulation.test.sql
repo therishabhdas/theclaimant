@@ -24,6 +24,7 @@ declare
   contextual_defender_id bigint;
   contextual_battle_id bigint;
   engagement_id bigint;
+  reinforcement_engagement_id bigint;
   split_source_id bigint;
   split_new_formation_id bigint;
   control_house_id bigint;
@@ -700,6 +701,22 @@ begin
   set location_id = origin_location_id,
       status = 'available'
   where formation.id = besieger_formation_id;
+  update public.military_formations as formation
+  set location_id = origin_location_id,
+      status = 'available'
+  where formation.id in (contextual_attacker_id, contextual_defender_id);
+  if not exists (
+    select 1
+    from public.military_formations as reinforcing_force
+    join public.military_formations as target_force
+      on target_force.id = contextual_defender_id
+    where reinforcing_force.id = contextual_attacker_id
+      and reinforcing_force.location_id = origin_location_id
+      and target_force.location_id = origin_location_id
+      and reinforcing_force.location_id = target_force.location_id
+  ) then
+    raise exception 'The reinforcement regression requires both formations at the requested location.';
+  end if;
 
   insert into public.gameplay_npc_orders (
     world_state_id, turn_number, character_id, action_data,
@@ -733,8 +750,8 @@ begin
     jsonb_build_array(jsonb_build_object(
       'type', 'military_action', 'actorCharacterId', actor_ids[2],
       'operation', 'reinforce', 'formationId', contextual_attacker_id,
-      'targetFormationId', besieger_formation_id, 'targetCharacterId', null,
-      'targetHouseId', null, 'targetLocationId', destination_location_id,
+      'targetFormationId', contextual_defender_id, 'targetCharacterId', null,
+      'targetHouseId', null, 'targetLocationId', origin_location_id,
       'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
       'supplyDepotId', null, 'details', 'Real-path reinforcement regression.',
       'isPublic', false
@@ -743,30 +760,6 @@ begin
     jsonb_build_object(
       'actorCharacterId', actor_ids[2], 'result', 'executed',
       'consequence', 'The real reinforcement attempt is recorded.',
-      'effects', '[]'::jsonb
-    )
-  )
-  on conflict do nothing;
-
-  insert into public.gameplay_npc_orders (
-    world_state_id, turn_number, character_id, action_data,
-    resolution_status, military_outcome
-  )
-  values (
-    1, next_turn + 1, actor_ids[3],
-    jsonb_build_array(jsonb_build_object(
-      'type', 'military_action', 'actorCharacterId', actor_ids[3],
-      'operation', 'reinforce', 'formationId', contextual_attacker_id,
-      'targetFormationId', besieger_formation_id, 'targetCharacterId', null,
-      'targetHouseId', null, 'targetLocationId', destination_location_id,
-      'routeOptionId', null, 'troopStrength', null, 'supplyUnits', null,
-      'supplyDepotId', null, 'details', 'Duplicate reinforcement attempt.',
-      'isPublic', false
-    )),
-    'accepted',
-    jsonb_build_object(
-      'actorCharacterId', actor_ids[3], 'result', 'executed',
-      'consequence', 'The duplicate attempt must not duplicate participation.',
       'effects', '[]'::jsonb
     )
   )
@@ -786,22 +779,45 @@ begin
     raise exception 'A real intercept order did not create a pending engagement.';
   end if;
 
-  insert into public.military_engagement_participants (
-    engagement_id, formation_id, side, joined_turn
-  )
-  values (
-    engagement_id, contextual_defender_id, 'opposing',
-    next_turn + 3
-  )
-  on conflict do nothing;
+  select engagement.id into reinforcement_engagement_id
+  from public.military_engagements as engagement
+  join public.military_engagement_participants as participant
+    on participant.engagement_id = engagement.id
+  where engagement.world_state_id = 1
+    and engagement.turn_number = next_turn + 1
+    and engagement.engagement_type = 'reinforcement'
+    and participant.formation_id = contextual_attacker_id
+    and participant.side = 'opposing'
+  order by engagement.id desc
+  limit 1;
 
+  if reinforcement_engagement_id is null or not exists (
+    select 1
+    from public.military_action_outcomes as outcome
+    where outcome.world_state_id = 1
+      and outcome.turn_number = next_turn + 1
+      and outcome.actor_character_id = actor_ids[2]
+      and outcome.operation = 'reinforce'
+      and outcome.execution_status = 'executed'
+  ) or not exists (
+    select 1
+    from public.military_engagement_participants as participant
+    where participant.engagement_id = reinforcement_engagement_id
+      and participant.formation_id = contextual_attacker_id
+      and participant.side = 'opposing'
+      and participant.joined_turn = next_turn + 1
+  ) then
+    raise exception 'A co-located real reinforcement order did not execute and persist its participant with the correct joined turn.';
+  end if;
+
+  update public.world_state set turn_number = next_turn + 1 where id = 1;
   if (
     select count(*)
     from public.military_engagement_participants as participant
-    where participant.engagement_id = engagement_id
+    where participant.engagement_id = reinforcement_engagement_id
       and participant.formation_id = contextual_attacker_id
   ) <> 1 then
-    raise exception 'Duplicate reinforcement execution duplicated participation.';
+    raise exception 'Retrying the completed turn duplicated reinforcement participation.';
   end if;
 
   update public.world_state set turn_number = next_turn + 2 where id = 1;
