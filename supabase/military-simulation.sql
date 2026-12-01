@@ -405,6 +405,27 @@ create table if not exists public.military_engagements (
   created_at timestamptz not null default now()
 );
 
+alter table public.military_engagements
+  add column if not exists primary_formation_id bigint
+    references public.military_formations(id) on delete restrict,
+  add column if not exists opposing_formation_id bigint
+    references public.military_formations(id) on delete restrict,
+  add column if not exists battle_id bigint
+    references public.military_battles(id) on delete restrict,
+  add column if not exists resolved boolean not null default false;
+
+create table if not exists public.military_engagement_participants (
+  id bigint generated always as identity primary key,
+  engagement_id bigint not null
+    references public.military_engagements(id) on delete cascade,
+  formation_id bigint not null
+    references public.military_formations(id) on delete restrict,
+  side text not null check (side in ('primary', 'opposing')),
+  joined_turn integer not null check (joined_turn > 0),
+  created_at timestamptz not null default now(),
+  unique (engagement_id, formation_id)
+);
+
 create table if not exists public.military_formation_history (
   id bigint generated always as identity primary key,
   formation_id bigint not null
@@ -703,6 +724,8 @@ as $$
 declare
   order_row record;
   movement_row record;
+  engagement_row record;
+  participant_row record;
   actor_house_id bigint;
   formation public.military_formations%rowtype;
   target_formation public.military_formations%rowtype;
@@ -758,6 +781,16 @@ declare
   combat_factors jsonb;
   attacker_defends_location boolean;
   defender_defends_location boolean;
+  engagement_battle_id bigint;
+  engagement_primary_strength integer;
+  engagement_opposing_strength integer;
+  engagement_primary_losses integer;
+  engagement_opposing_losses integer;
+  engagement_primary_power numeric;
+  engagement_opposing_power numeric;
+  engagement_outcome text;
+  engagement_loss_fraction numeric;
+  engagement_participant_loss integer;
 begin
   if new.turn_number <= old.turn_number then
     return new;
@@ -925,6 +958,22 @@ begin
         when force.supply_status = 'short' then 'short'
         else 'supplied'
       end,
+      defender_supply_units = case
+        when siege.defender_supply_units is null then null
+        else greatest(0, siege.defender_supply_units - 7)
+      end,
+      defender_supply_status = case
+        when siege.defender_supply_units is null then 'unknown'
+        when siege.defender_supply_units <= 7 then 'cut_off'
+        when siege.defender_supply_units <= 14 then 'short'
+        else 'supplied'
+      end,
+      defense_morale = case
+        when siege.defender_supply_units is null then siege.defense_morale
+        when siege.defender_supply_units <= 7 and siege.defense_morale is not null
+          then greatest(0, siege.defense_morale - 5)
+        else siege.defense_morale
+      end,
       status = case when force.status = 'destroyed' then 'lifted' else siege.status end,
       ended_turn = case when force.status = 'destroyed'
         then new.turn_number else siege.ended_turn end,
@@ -934,6 +983,236 @@ begin
     and siege.besieger_formation_id = force.id
     and siege.status = 'invested'
     and siege.started_turn < new.turn_number;
+
+  for engagement_row in
+    select engagement.*
+    from public.military_engagements as engagement
+    where engagement.world_state_id = new.id
+      and engagement.resolved = false
+    order by engagement.id
+    for update
+  loop
+    engagement_primary_strength := 0;
+    engagement_opposing_strength := 0;
+    engagement_primary_power := 0;
+    engagement_opposing_power := 0;
+
+    for participant_row in
+      select participant.*, force.*
+      from public.military_engagement_participants as participant
+      join public.military_formations as force
+        on force.id = participant.formation_id
+      where participant.engagement_id = engagement_row.id
+        and force.status not in ('surrendered', 'disbanded', 'destroyed')
+        and force.troop_strength > 0
+      order by participant.id
+      for update of force
+    loop
+      if participant_row.side = 'primary' then
+        engagement_primary_strength := engagement_primary_strength
+          + participant_row.troop_strength;
+        engagement_primary_power := engagement_primary_power
+          + participant_row.troop_strength
+          * case when participant_row.morale is null then 1
+            else 0.5 + participant_row.morale / 100 end
+          * case participant_row.readiness_status
+            when 'ready' then combat_rules.ready_factor
+            when 'exhausted' then combat_rules.exhausted_factor
+            else 1 end
+          * case participant_row.supply_status
+            when 'short' then combat_rules.shortage_factor
+            else 1 end
+          * case when participant_row.commander_character_id is null then 1
+            else combat_rules.commander_factor end;
+      else
+        engagement_opposing_strength := engagement_opposing_strength
+          + participant_row.troop_strength;
+        engagement_opposing_power := engagement_opposing_power
+          + participant_row.troop_strength
+          * case when participant_row.morale is null then 1
+            else 0.5 + participant_row.morale / 100 end
+          * case participant_row.readiness_status
+            when 'ready' then combat_rules.ready_factor
+            when 'exhausted' then combat_rules.exhausted_factor
+            else 1 end
+          * case participant_row.supply_status
+            when 'short' then combat_rules.shortage_factor
+            else 1 end
+          * case when participant_row.commander_character_id is null then 1
+            else combat_rules.commander_factor end;
+      end if;
+    end loop;
+
+    if engagement_primary_strength > 0
+      and engagement_opposing_strength > 0 then
+      engagement_outcome := case
+        when engagement_primary_power >= engagement_opposing_power
+          * combat_rules.victory_margin then 'attacker_victory'
+        when engagement_opposing_power >= engagement_primary_power
+          * combat_rules.victory_margin then 'defender_victory'
+        else 'stalemate'
+      end;
+
+      for participant_row in
+        select participant.*, force.*
+        from public.military_engagement_participants as participant
+        join public.military_formations as force
+          on force.id = participant.formation_id
+        where participant.engagement_id = engagement_row.id
+          and force.troop_strength > 0
+        order by participant.id
+        for update of force
+      loop
+        engagement_loss_fraction := case
+          when engagement_outcome = 'stalemate' then
+            combat_rules.base_casualty_fraction
+          when participant_row.side = 'primary'
+            and engagement_outcome = 'attacker_victory' then
+            combat_rules.base_casualty_fraction
+          when participant_row.side = 'opposing'
+            and engagement_outcome = 'defender_victory' then
+            combat_rules.base_casualty_fraction
+          else least(
+            combat_rules.maximum_casualty_fraction,
+            combat_rules.base_casualty_fraction
+              + combat_rules.differential_casualty_fraction
+                * greatest(
+                  0,
+                  case when participant_row.side = 'primary'
+                    then engagement_opposing_power
+                      / nullif(engagement_primary_power, 0) - 1
+                    else engagement_primary_power
+                      / nullif(engagement_opposing_power, 0) - 1
+                  end
+                )
+          )
+        end;
+        engagement_participant_loss := floor(
+          participant_row.troop_strength::numeric
+            * engagement_loss_fraction
+        )::integer;
+        update public.military_formations as force
+        set troop_strength = greatest(
+              0, force.troop_strength - engagement_participant_loss
+            ),
+            morale = case
+              when force.morale is null then null
+              when engagement_outcome = 'stalemate'
+                then greatest(0, force.morale - combat_rules.stalemate_morale_loss)
+              when participant_row.side = 'primary'
+                and engagement_outcome = 'attacker_victory'
+                then greatest(0, force.morale - combat_rules.winner_morale_loss)
+              when participant_row.side = 'opposing'
+                and engagement_outcome = 'defender_victory'
+                then greatest(0, force.morale - combat_rules.winner_morale_loss)
+              else greatest(0, force.morale - combat_rules.loser_morale_loss)
+            end,
+            status = case
+              when force.troop_strength - engagement_participant_loss = 0
+                then 'destroyed'
+              else 'available'
+            end,
+            readiness_status = 'exhausted',
+            updated_turn = new.turn_number,
+            updated_at = now()
+        where force.id = participant_row.formation_id;
+      end loop;
+
+      engagement_primary_losses := greatest(
+        0,
+        engagement_primary_strength - (
+          select coalesce(sum(force.troop_strength), 0)
+          from public.military_engagement_participants as participant
+          join public.military_formations as force
+            on force.id = participant.formation_id
+          where participant.engagement_id = engagement_row.id
+            and participant.side = 'primary'
+        )
+      );
+      engagement_opposing_losses := greatest(
+        0,
+        engagement_opposing_strength - (
+          select coalesce(sum(force.troop_strength), 0)
+          from public.military_engagement_participants as participant
+          join public.military_formations as force
+            on force.id = participant.formation_id
+          where participant.engagement_id = engagement_row.id
+            and participant.side = 'opposing'
+        )
+      );
+      insert into public.military_battles (
+        world_state_id, turn_number, location_id,
+        attacker_formation_id, defender_formation_id, battle_type,
+        outcome, attacker_losses, defender_losses, attacker_power,
+        defender_power, combat_context, state_changes
+      )
+      values (
+        new.id, new.turn_number, engagement_row.location_id,
+        engagement_row.primary_formation_id,
+        engagement_row.opposing_formation_id,
+        'field', engagement_outcome,
+        engagement_primary_losses, engagement_opposing_losses,
+        engagement_primary_power, engagement_opposing_power,
+        jsonb_build_object(
+          'participantSides',
+          (select jsonb_object_agg(
+            participant.formation_id::text,
+            participant.side
+          ) from public.military_engagement_participants as participant
+           where participant.engagement_id = engagement_row.id),
+          'reinforcementAware', true,
+          'unsupportedFactors', jsonb_build_array(
+            'terrain', 'weather', 'equipment', 'tactics',
+            'intelligence', 'commanderCapability'
+          )
+        ),
+        '[]'::jsonb
+      )
+      returning id into engagement_battle_id;
+      update public.military_engagements as engagement
+      set resolved = true,
+          battle_id = engagement_battle_id,
+          outcome = engagement_outcome
+      where engagement.id = engagement_row.id;
+
+      if engagement_row.engagement_type = 'reinforcement'
+        and engagement_row.outcome = 'pending'
+        and engagement_row.location_id is not null then
+        if engagement_outcome = 'attacker_victory' then
+          update public.military_sieges as siege
+          set status = 'relieved',
+              ended_turn = new.turn_number,
+              relief_formation_id = (
+                select participant.formation_id
+                from public.military_engagement_participants as participant
+                where participant.engagement_id = engagement_row.id
+                  and participant.side = 'primary'
+                order by participant.id
+                limit 1
+              ),
+              updated_at = now()
+          where siege.location_id = engagement_row.location_id
+            and siege.besieger_formation_id = engagement_row.opposing_formation_id
+            and siege.status = 'invested';
+        elsif engagement_outcome = 'defender_victory' then
+          update public.military_sieges as siege
+          set progress = least(
+                100,
+                coalesce(siege.progress, 0) + 10
+              ),
+              breach_status = case
+                when coalesce(siege.progress, 0) + 10 >= 100
+                  then 'breach'
+                else siege.breach_status
+              end,
+              updated_at = now()
+          where siege.location_id = engagement_row.location_id
+            and siege.besieger_formation_id = engagement_row.opposing_formation_id
+            and siege.status = 'invested';
+        end if;
+      end if;
+    end if;
+  end loop;
 
   -- Only movements that existed before this turn advance. A new march cannot
   -- arrive in the same resolution in which it was ordered.
@@ -1080,8 +1359,8 @@ begin
               order_row.action ->> 'targetFormationId'
             ))
           or (
-            peer.peer_action ->> 'operation' in ('invest_siege', 'end_siege')
-            and order_row.action ->> 'operation' in ('invest_siege', 'end_siege')
+            peer.peer_action ->> 'operation' in ('invest_siege', 'end_siege', 'relieve_siege', 'assault')
+            and order_row.action ->> 'operation' in ('invest_siege', 'end_siege', 'relieve_siege', 'assault')
             and peer.peer_action ->> 'targetLocationId' =
               order_row.action ->> 'targetLocationId'
           )
@@ -1934,7 +2213,9 @@ begin
                 'supplyStatus', formation.supply_status,
                 'commanderPresent', formation.commander_character_id is not null,
                 'controlsLocation', attacker_defends_location,
-                'compositionStatus', formation.composition_status
+                'compositionStatus', formation.composition_status,
+                'composition', case when formation.composition_status = 'known'
+                  then formation.composition else '{}'::jsonb end
               ),
               'defender', jsonb_build_object(
                 'morale', target_formation.morale,
@@ -1942,7 +2223,9 @@ begin
                 'supplyStatus', target_formation.supply_status,
                 'commanderPresent', target_formation.commander_character_id is not null,
                 'controlsLocation', defender_defends_location,
-                'compositionStatus', target_formation.composition_status
+                'compositionStatus', target_formation.composition_status,
+                'composition', case when target_formation.composition_status = 'known'
+                  then target_formation.composition else '{}'::jsonb end
               ),
               'unsupportedFactors', jsonb_build_array(
                 'terrain', 'weather', 'equipment', 'tactics', 'intelligence',
@@ -2006,6 +2289,32 @@ begin
               ))
             )
             returning id into battle_id;
+            if order_row.action ->> 'operation' = 'assault' then
+              update public.military_sieges as siege
+              set progress = least(
+                    100,
+                    coalesce(siege.progress, 0)
+                      + case
+                          when battle_outcome = 'attacker_victory' then 15
+                          when battle_outcome = 'stalemate' then 5
+                          else 0
+                        end
+                  ),
+                  breach_status = case
+                    when coalesce(siege.progress, 0)
+                      + case
+                          when battle_outcome = 'attacker_victory' then 15
+                          when battle_outcome = 'stalemate' then 5
+                          else 0
+                        end >= 100
+                      then 'breach'
+                    else siege.breach_status
+                  end,
+                  updated_at = now()
+              where siege.location_id = formation.location_id
+                and siege.besieger_formation_id = formation.id
+                and siege.status = 'invested';
+            end if;
             v_state_changes := jsonb_build_array(jsonb_build_object(
               'type', 'battle',
               'id', battle_id,
@@ -2059,11 +2368,12 @@ begin
           insert into public.military_engagements (
             world_state_id, turn_number, engagement_type, location_id,
             first_formation_id, second_formation_id, outcome, state_changes
+            , primary_formation_id, opposing_formation_id
           )
           values (
             new.id, new.turn_number, 'interception',
             (order_row.action ->> 'targetLocationId')::smallint,
-            formation.id, target_formation.id, 'inconclusive',
+            formation.id, target_formation.id, 'pending',
             jsonb_build_array(
               jsonb_build_object(
                 'type', 'interception',
@@ -2072,8 +2382,17 @@ begin
                 'destinationLocationId',
                   (order_row.action ->> 'targetLocationId')::smallint
               )
-            )
-          );
+            ),
+            formation.id, target_formation.id
+          )
+          returning id into engagement_battle_id;
+          insert into public.military_engagement_participants (
+            engagement_id, formation_id, side, joined_turn
+          )
+          values
+            (engagement_battle_id, formation.id, 'primary', new.turn_number),
+            (engagement_battle_id, target_formation.id, 'opposing', new.turn_number)
+          on conflict do nothing;
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'interception',
             'firstFormationId', formation.id,
@@ -2101,19 +2420,61 @@ begin
               updated_turn = new.turn_number,
               updated_at = now()
           where force.id = formation.id;
-          insert into public.military_engagements (
-            world_state_id, turn_number, engagement_type, location_id,
-            first_formation_id, second_formation_id, outcome, state_changes
+          select engagement.id into engagement_battle_id
+          from public.military_engagements as engagement
+          where engagement.world_state_id = new.id
+              and engagement.location_id = formation.location_id
+              and engagement.resolved = false
+              and exists (
+                select 1
+                from public.military_engagement_participants as participant
+                where participant.engagement_id = engagement.id
+                  and participant.formation_id = target_formation.id
+              )
+          order by engagement.id
+          limit 1
+          for update;
+          if engagement_battle_id is null then
+              insert into public.military_engagements (
+                world_state_id, turn_number, engagement_type, location_id,
+                first_formation_id, second_formation_id, outcome, state_changes,
+                primary_formation_id, opposing_formation_id
+              )
+              values (
+                new.id, new.turn_number, 'reinforcement', formation.location_id,
+                formation.id, target_formation.id, 'pending',
+                jsonb_build_array(jsonb_build_object(
+                  'type', 'reinforcement',
+                  'formationId', formation.id,
+                  'targetFormationId', target_formation.id
+                )),
+                target_formation.id,
+                formation.id
+              )
+              returning id into engagement_battle_id;
+              insert into public.military_engagement_participants (
+                engagement_id, formation_id, side, joined_turn
+              )
+              values (
+                engagement_battle_id, target_formation.id,
+                'primary', new.turn_number
+              )
+              on conflict do nothing;
+          end;
+          insert into public.military_engagement_participants (
+            engagement_id, formation_id, side, joined_turn
           )
           values (
-            new.id, new.turn_number, 'reinforcement', formation.location_id,
-            formation.id, target_formation.id, 'reinforced',
-            jsonb_build_array(jsonb_build_object(
-              'type', 'reinforcement',
-              'formationId', formation.id,
-              'targetFormationId', target_formation.id
-            ))
-          );
+              engagement_battle_id, formation.id,
+              case
+                when formation.allegiance_house_id =
+                  target_formation.allegiance_house_id
+                  then 'primary'
+                else 'opposing'
+              end,
+              new.turn_number
+          )
+          on conflict do nothing;
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'reinforcement',
             'formationId', formation.id,
@@ -2158,10 +2519,12 @@ begin
             insert into public.military_sieges (
               world_state_id, location_id, besieger_formation_id,
               defender_house_id, status, turns_invested, supply_status,
-              progress, started_turn
+              progress, started_turn, defender_supply_units,
+              defender_supply_status, breach_status, defense_morale
             )
             select new.id, location.id, formation.id, control.house_id,
-              'invested', 0, 'unknown', null, new.turn_number
+              'invested', 0, 'unknown', null, new.turn_number,
+              null, 'unknown', 'unknown', null
             from public.playable_locations as location
             left join public.house_location_relations as control
               on control.location_id = location.id
@@ -2206,29 +2569,50 @@ begin
               and siege.status = 'invested'
           )
           and effects_count = 0 then
+          insert into public.military_engagements (
+            world_state_id, turn_number, engagement_type, location_id,
+            first_formation_id, second_formation_id, outcome, state_changes,
+            primary_formation_id, opposing_formation_id
+          )
+          values (
+            new.id, new.turn_number, 'reinforcement', formation.location_id,
+            formation.id, target_formation.id, 'pending',
+            jsonb_build_array(jsonb_build_object(
+              'type', 'siege_relief',
+              'reliefFormationId', formation.id,
+              'besiegerFormationId', target_formation.id
+            )),
+            formation.id, target_formation.id
+          )
+          returning id into engagement_battle_id;
+          insert into public.military_engagement_participants (
+            engagement_id, formation_id, side, joined_turn
+          )
+          values
+            (engagement_battle_id, formation.id, 'primary', new.turn_number),
+            (engagement_battle_id, target_formation.id, 'opposing', new.turn_number)
+          on conflict do nothing;
           update public.military_sieges as siege
-          set status = 'relieved',
-              ended_turn = new.turn_number,
-              relief_formation_id = formation.id,
+          set relief_formation_id = formation.id,
               updated_at = now()
           where siege.location_id = formation.location_id
             and siege.besieger_formation_id = target_formation.id
             and siege.status = 'invested';
           update public.military_formations as force
-          set status = 'available',
+          set status = 'engaged',
               readiness_status = 'committed',
               updated_turn = new.turn_number,
               updated_at = now()
-          where force.id = target_formation.id;
+          where force.id in (formation.id, target_formation.id);
           v_state_changes := jsonb_build_array(jsonb_build_object(
             'type', 'siege',
             'locationId', formation.location_id,
-            'status', 'relieved',
+            'status', 'relief_battle_pending',
             'reliefFormationId', formation.id,
             'besiegerFormationId', target_formation.id
           ));
           v_execution_status := 'executed';
-          v_consequence := 'The relief formation reached the recorded siege location and lifted the investment; territorial control remains unchanged until a validated military or surrender outcome.';
+          v_consequence := 'The relief formation reached the siege and engaged the besieger. The siege remains invested until the relief battle produces an authoritative result.';
         end if;
 
       when order_row.action ->> 'operation' = 'end_siege' then
@@ -2589,6 +2973,7 @@ alter table public.military_sieges enable row level security;
 alter table public.military_formation_history enable row level security;
 alter table public.military_action_outcomes enable row level security;
 alter table public.military_engagements enable row level security;
+alter table public.military_engagement_participants enable row level security;
 alter table public.military_logistics_rules enable row level security;
 alter table public.military_combat_rules enable row level security;
 alter table public.military_supply_depots enable row level security;
@@ -2600,14 +2985,16 @@ revoke all on public.military_formations, public.military_movements,
   public.military_formation_history, public.military_action_outcomes,
   public.military_logistics_rules, public.military_combat_rules,
   public.military_supply_depots,
-  public.military_supply_transactions, public.military_logistics_events
+  public.military_supply_transactions, public.military_logistics_events,
+  public.military_engagements, public.military_engagement_participants
   from public, anon, authenticated;
 grant select, insert, update, delete on public.military_formations,
   public.military_movements, public.military_battles, public.military_sieges,
   public.military_formation_history, public.military_action_outcomes,
   public.military_logistics_rules, public.military_combat_rules,
   public.military_supply_depots,
-  public.military_supply_transactions, public.military_logistics_events
+  public.military_supply_transactions, public.military_logistics_events,
+  public.military_engagements, public.military_engagement_participants
   to service_role;
 grant usage, select on sequence public.military_formations_id_seq,
   public.military_movements_id_seq, public.military_battles_id_seq,
@@ -2615,7 +3002,9 @@ grant usage, select on sequence public.military_formations_id_seq,
   public.military_action_outcomes_id_seq,
   public.military_supply_depots_id_seq,
   public.military_supply_transactions_id_seq,
-  public.military_logistics_events_id_seq to service_role;
+  public.military_logistics_events_id_seq,
+  public.military_engagements_id_seq,
+  public.military_engagement_participants_id_seq to service_role;
 revoke all on function public.record_military_formation_history()
   from public, anon, authenticated;
 revoke all on function public.create_formation_from_ready_muster()

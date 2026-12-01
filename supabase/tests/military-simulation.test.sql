@@ -23,6 +23,7 @@ declare
   contextual_attacker_id bigint;
   contextual_defender_id bigint;
   contextual_battle_id bigint;
+  engagement_id bigint;
   split_source_id bigint;
   split_new_formation_id bigint;
   control_house_id bigint;
@@ -679,6 +680,55 @@ begin
     limit 1
   ) is distinct from opposing_house_id then
     raise exception 'Contextual combat did not calculate and persist bounded casualties without changing territory.';
+  end if;
+
+  insert into public.military_engagements (
+    world_state_id, turn_number, engagement_type, location_id,
+    first_formation_id, second_formation_id, primary_formation_id,
+    opposing_formation_id, outcome, resolved
+  )
+  values (
+    1, next_turn, 'interception', siege_location_id,
+    contextual_attacker_id, contextual_defender_id,
+    contextual_attacker_id, contextual_defender_id,
+    'pending', false
+  )
+  returning id into engagement_id;
+
+  insert into public.military_engagement_participants (
+    engagement_id, formation_id, side, joined_turn
+  )
+  values
+    (engagement_id, contextual_attacker_id, 'primary', next_turn),
+    (engagement_id, contextual_defender_id, 'opposing', next_turn),
+    (engagement_id, contextual_attacker_id, 'primary', next_turn)
+  on conflict do nothing;
+
+  if (
+    select count(*)
+    from public.military_engagement_participants as participant
+    where participant.engagement_id = engagement_id
+  ) <> 2 then
+    raise exception 'Duplicate reinforcement participation duplicated a formation.';
+  end if;
+
+  update public.world_state set turn_number = next_turn + 1 where id = 1;
+
+  if not exists (
+    select 1
+    from public.military_engagements as engagement
+    where engagement.id = engagement_id
+      and engagement.resolved = true
+      and engagement.battle_id is not null
+  ) or not exists (
+    select 1
+    from public.military_battles as battle
+    where battle.world_state_id = 1
+      and battle.location_id = siege_location_id
+      and battle.attacker_formation_id = contextual_attacker_id
+      and battle.defender_formation_id = contextual_defender_id
+  ) then
+    raise exception 'Interception did not resolve into a persisted authoritative battle.';
   end if;
 end
 $$;

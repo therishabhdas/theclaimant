@@ -211,9 +211,19 @@ yet simulate containment, defender provisions or attrition, breaches, negotiated
 terms, relief operations, or a progression toward capture. Assault orders use
 the current combat resolver and do not simulate breach mechanics.
 
-Interception during army movement and arrival-timed reinforcements are not
-implemented. Battles do not automatically change territorial control; only the
-existing validated siege-surrender path transfers it. Formation recruitment from
+Interception records a moving target and creates a pending engagement
+that is battle-adjudicated on a subsequent turn. Reinforcements join a
+recorded unresolved engagement and are included once by participant identity;
+their arrival timing is persisted. Sieges track turns, defender reserve depletion,
+morale loss, assault progress and breaches where defender or siege state is
+recorded. Relief forces create an actual relief battle; the siege is lifted only
+when the relief force wins, and no territorial control changes from movement,
+investment or battle alone. Canonical terrain, weather, equipment and garrison
+fortifications remain unknown unless separately recorded.
+
+Battles do not automatically change territorial control; only a validated
+siege-surrender or other authoritative territorial outcome transfers it.
+Formation recruitment from
 completed musters, splitting, merging, known-supply transfers, and disbandment
 are persisted, but the system does not yet model a full recruitment economy or
 preserve unknown composition as known information. These gaps mean the military
@@ -231,7 +241,8 @@ project before deployment. The rollback-only
 regression exercises completed muster conversion, non-teleporting movement,
 simultaneous formation conflicts, supply consumption and shortage attrition,
 treasury-funded procurement, database-derived combat and casualty bounds,
-siege investment without control transfer, and control history after surrender.
+siege investment without control transfer, interception/reinforcement participant
+persistence, assault and siege progression, and control history after surrender.
 
 The scripts create the workbook-backed route graph, linked route alternatives
 and legs, waypoint and source records, travel assumptions, and campaign
