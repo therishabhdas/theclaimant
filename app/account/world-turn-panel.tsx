@@ -6,6 +6,12 @@ import type {
   PlayerActionOutcome,
   PlayerTurnStatus,
 } from "../../lib/game/turn-service";
+import {
+  appendOrderStarter,
+  MAX_PLAYER_ORDER_LENGTH,
+  ORDER_INTENTS,
+  type OrderIntent,
+} from "./order-intents";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -135,17 +141,23 @@ function formatDeadline(deadlineAt: string) {
 export default function WorldTurnPanel({
   initialStatus,
   initialError,
+  characterName,
+  currentLocation,
 }: {
   initialStatus: PlayerTurnStatus | null;
   initialError: string | null;
+  characterName: string;
+  currentLocation: string | null;
 }) {
   const [status, setStatus] = useState<PlayerTurnStatus | null>(initialStatus);
   const [statusError, setStatusError] = useState<string | null>(initialError);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [order, setOrder] = useState("");
+  const [orderIntent, setOrderIntent] = useState<OrderIntent>("political");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionMessage, setSubmissionMessage] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [compositionError, setCompositionError] = useState<string | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [orderSubmitted, setOrderSubmitted] = useState(false);
 
@@ -218,13 +230,20 @@ export default function WorldTurnPanel({
     !orderSubmitted,
   );
   const deadlineLabel = status ? formatDeadline(status.deadlineAt) : null;
+  const selectedIntent = ORDER_INTENTS.find((intent) => intent.id === orderIntent);
+  if (!selectedIntent) {
+    throw new Error("The selected order intent is invalid.");
+  }
 
   return (
-    <section className="world-turn-panel" aria-labelledby="world-turn-heading">
+    <section id="orders" className="world-turn-panel" aria-labelledby="world-turn-heading">
       <header className="world-turn-heading">
         <div>
           <p className="eyebrow"><span />THE SHARED WORLD</p>
           <h2 id="world-turn-heading">World Turn {status ? String(status.turnNumber).padStart(3, "0") : "—"}</h2>
+          <p className="world-turn-actor">
+            {characterName} · Current location: {currentLocation ?? "not recorded"}
+          </p>
         </div>
         <span className={`world-turn-phase${status?.phase === "resolving" ? " is-resolving" : ""}`}>
           {status ? (status.phase === "planning" ? "Planning" : "Resolving") : "Loading"}
@@ -245,6 +264,11 @@ export default function WorldTurnPanel({
               <strong>{deadlineLabel}</strong>
             </div>
           </div>
+          <p className="world-turn-note">
+            Each assigned player may submit one primary order during the
+            48-hour planning window. Orders resolve together for the realm and
+            may conflict with other characters&apos; actions.
+          </p>
 
           {status.phase === "resolving" && (
             <p className="world-turn-note">
@@ -281,6 +305,41 @@ export default function WorldTurnPanel({
 
           {canSubmit ? (
             <form className="world-turn-form" onSubmit={submitOrder}>
+              <label htmlFor="world-turn-intent">What kind of order?</label>
+              <select
+                id="world-turn-intent"
+                value={orderIntent}
+                onChange={(event) => {
+                  const nextIntent = ORDER_INTENTS.find(
+                    (intent) => intent.id === event.target.value,
+                  );
+                  if (nextIntent) setOrderIntent(nextIntent.id);
+                }}
+                aria-describedby="world-turn-intent-help"
+              >
+                {ORDER_INTENTS.map((intent) => (
+                  <option key={intent.id} value={intent.id}>{intent.label}</option>
+                ))}
+              </select>
+              <p id="world-turn-intent-help">{selectedIntent?.guidance}</p>
+              <button
+                className="world-turn-starter"
+                onClick={() => {
+                  setCompositionError(null);
+                  try {
+                    setOrder(appendOrderStarter(order, selectedIntent.starter));
+                  } catch (error) {
+                    setCompositionError(
+                      error instanceof Error
+                        ? error.message
+                        : "The starting prompt could not be added.",
+                    );
+                  }
+                }}
+                type="button"
+              >
+                Add a starting prompt
+              </button>
               <label htmlFor="world-turn-order">Your primary order</label>
               <p id="world-turn-help">
                 Describe one in-character order. It is recorded as an intent and
@@ -288,10 +347,14 @@ export default function WorldTurnPanel({
                 not guarantee success; circumstances and other characters may
                 cause it to fail, be resisted, delayed, or only partly carried out.
               </p>
+              {compositionError && (
+                <p className="world-turn-error" role="alert">{compositionError}</p>
+              )}
               <textarea
                 id="world-turn-order"
-                maxLength={6000}
+                maxLength={MAX_PLAYER_ORDER_LENGTH}
                 onChange={(event) => setOrder(event.target.value)}
+                onInput={() => setCompositionError(null)}
                 placeholder="Describe the action your character intends to take…"
                 required
                 rows={4}
@@ -299,7 +362,7 @@ export default function WorldTurnPanel({
                 aria-describedby="world-turn-help"
               />
               <div className="world-turn-submit-row">
-                <span>{order.length}/6000</span>
+                <span>{order.length}/{MAX_PLAYER_ORDER_LENGTH}</span>
                 <button
                   className="button-primary"
                   disabled={isSubmitting || order.trim().length === 0}

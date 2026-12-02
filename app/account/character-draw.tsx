@@ -31,7 +31,7 @@ function CharacterDetails({
           {character.aliases.length > 0 && (
             <p className="draw-aliases">{character.aliases.join(" · ")}</p>
           )}
-          {character.title && <p className="draw-title">{character.title}</p>}
+          {character.title && <p className="draw-title">At the opening · {character.title}</p>}
           <p className="draw-status">{character.currentStatus}</p>
         </div>
         <div className="assigned-current-place">
@@ -118,6 +118,10 @@ function CharacterDetails({
         <section className="assigned-character-section">
           <p className="eyebrow">CLAIM & POWER</p>
           <h3>{character.claimTarget ?? "Your political standing"}</h3>
+          <p>
+            Titles shown above reflect the opening record. Current formal
+            offices and delegations are not available in this account view.
+          </p>
           <dl className="assigned-character-facts">
             <div>
               <dt>Claim status</dt>
@@ -328,7 +332,11 @@ export default function CharacterDraw({
   }
 
   return (
-    <section className={`character-draw-section${character ? " is-assigned" : ""}`}>
+    <section
+      id="character"
+      className={`character-draw-section${character ? " is-assigned" : ""}`}
+      aria-label="Assigned character"
+    >
       {!character && (
         <div className="character-draw-heading">
           <p className="eyebrow"><span />YOUR PLACE IN THE REALM</p>

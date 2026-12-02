@@ -27,8 +27,10 @@ and character-specific knowledge is not shared automatically.
 - **Locations (`/locations`)** — Shows the playable-location catalogue and
   opening affiliations, not live territorial control or garrison strength.
 - **Account (`/account`)** — Lets an authenticated player draw one character,
-  submit one primary order per shared turn, view that character's private
-  resolved outcome, and read the public realm overview.
+  compose and submit one primary order per shared turn, view that character's
+  private resolved outcome, and read public realm and regional force context.
+  Formation, muster, supply, and journey details are not surfaced in the
+  player-facing account projection.
 - **System check (`/inspect`)** — An intentionally unlinked, public read-only
   diagnostic page. It checks the registered application tables and their
   expected columns, reports estimated row counts except for private tables,
@@ -295,6 +297,17 @@ events and diplomacy records marked `is_public`; keep private political
 information out of those public summaries.
 If the world-state migration was already run, rerun its latest version to add
 the public visibility fields used by the account overview.
+
+The account order composer provides political, diplomacy, military, movement,
+and waiting/personal-decision prompts. These only help phrase the existing
+free-text order; all submissions continue through the existing AI adjudication
+and database validation and resolution pipeline. The workspace shows the
+assigned character, current location, public situation and diplomacy, regional
+force estimates, and that character's private latest outcome. Regional force
+estimates are potential, not active formations. The account does not currently
+project current authority offices, active journeys, formations, muster
+progress, or formation supplies to players. It requires no additional database
+migration.
 
 ### Shared gameplay turns
 

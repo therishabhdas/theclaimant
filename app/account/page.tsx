@@ -20,8 +20,8 @@ import { getPlayerTurnStatus } from "../../lib/game/turn-service";
 import { createClient } from "../../lib/supabase/server";
 
 export const metadata: Metadata = {
-  title: "Your account",
-  description: "Draw and keep your character in The Claimant.",
+  title: "Your campaign",
+  description: "Play one character, submit shared-turn orders, and follow public developments in The Claimant.",
 };
 
 function formatMilitaryEstimate(estimate: RealmOverview["regions"][number]["militaryEstimates"][number]) {
@@ -109,9 +109,25 @@ async function AccountDetails() {
     <>
       <section className="account-intro">
         <p className="eyebrow"><span />YOUR PLACE IN THE REALM</p>
-        <h1>Your account.</h1>
-        <p>Signed in as <strong>{user.email}</strong></p>
+        <h1>Your campaign.</h1>
+        <p>Playing as <strong>{assignedCharacter?.displayName ?? user.email}</strong></p>
+        {assignedCharacter && (
+          <nav className="account-workspace-nav" aria-label="Campaign sections">
+            <a href="#character">Character</a>
+            <a href="#situation">Situation</a>
+            <a href="#military">Military &amp; movement</a>
+            <a href="#orders">Orders</a>
+          </nav>
+        )}
       </section>
+      {assignedCharacter && (
+        <WorldTurnPanel
+          initialStatus={turnStatus}
+          initialError={turnStatusError}
+          characterName={assignedCharacter.displayName}
+          currentLocation={characterDetails?.currentLocation ?? assignedCharacter.location}
+        />
+      )}
       <CharacterDraw
         key={user.id}
         initialCharacter={assignedCharacter}
@@ -121,7 +137,9 @@ async function AccountDetails() {
         initialError={assignmentErrorMessage}
       />
       {assignedCharacter && (
-        <WorldTurnPanel initialStatus={turnStatus} initialError={turnStatusError} />
+        <MilitaryMovementSection
+          overview={realmOverview}
+        />
       )}
       <RealmOverviewSection overview={realmOverview} error={realmOverviewError} />
       <section className="account-actions">
@@ -143,7 +161,7 @@ function RealmOverviewSection({
   error: string | null;
 }) {
   return (
-    <section className="account-realm" aria-labelledby="account-realm-heading">
+    <section id="situation" className="account-realm" aria-labelledby="account-realm-heading">
       <header className="account-realm-heading">
         <p className="eyebrow"><span />THE REALM IN MOTION</p>
         <h2 id="account-realm-heading">Across Westeros.</h2>
@@ -160,85 +178,74 @@ function RealmOverviewSection({
         <p className="account-realm-error" role="alert">{error}</p>
       ) : overview ? (
         <>
-          <div className="account-region-grid">
-            {overview.regions.map((region) => {
-              const currentLocationHouses = new Set(
-                region.locations
-                  .map((location) => location.house)
-                  .filter((house): house is string => Boolean(house)),
-              );
-              const relevantHouses = region.houses.filter(
-                (house) => currentLocationHouses.has(house.name),
-              );
+          <details className="account-regional-records">
+            <summary>Regional records and locations</summary>
+            <div className="account-region-grid">
+              {overview.regions.map((region) => {
+                  const currentLocationHouses = new Set(
+                    region.locations
+                      .map((location) => location.house)
+                      .filter((house): house is string => Boolean(house)),
+                  );
+                  const relevantHouses = region.houses.filter(
+                    (house) => currentLocationHouses.has(house.name),
+                  );
 
-              return (
-                <article className="account-region-card" key={region.id}>
-                  <div className="account-region-card-top">
-                    <span>REGION</span>
-                    <span>{region.locations.length} {region.locations.length === 1 ? "LOCATION" : "LOCATIONS"}</span>
-                  </div>
-                  <h3>{region.name}</h3>
-                  {relevantHouses.length > 0 && (
-                    <ul>
-                      {relevantHouses.map((house) => (
-                        <li key={house.id}>
-                          <span>{house.name}</span>
-                          <small>
-                            {house.treasuryIsEstimate ? "Estimated treasury: " : "Treasury: "}
-                            {formatTreasury(house.treasuryAmount)}
-                            {house.treasurySourceNote ? ` · ${house.treasurySourceNote}` : ""}
-                            {house.debtSummary ? ` · ${house.debtSummary}` : ""}
-                          </small>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {region.militaryEstimates.length > 0 && (
-                    <div className="account-region-events">
-                      <span>FORCE ESTIMATES</span>
-                      {region.militaryEstimates.map((estimate) => (
-                        <p key={estimate.id}>
-                          <strong>{estimate.forceName}: {formatMilitaryEstimate(estimate)}</strong>
-                          {` · ${estimate.readinessStatus.replaceAll("_", " ")}`}
-                          {` · ${estimate.confidenceLevel.replaceAll("_", " ")} confidence`}
-                          {estimate.isGameplayAssumption ? " · gameplay estimate" : ""}
-                          {estimate.summary && ` — ${estimate.summary}`}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                  {region.locations.length > 0 ? (
-                    <ul>
-                      {region.locations.slice(0, 5).map((location) => (
-                        <li key={location.id}>
-                          <span>{location.name}</span>
-                          <small>{location.house ?? location.locationType.replaceAll("_", " ")}</small>
-                        </li>
-                      ))}
-                      {region.locations.length > 5 && (
-                        <li className="account-region-more">
-                          +{region.locations.length - 5} more recorded locations
-                        </li>
+                  return (
+                    <article className="account-region-card" key={region.id}>
+                      <div className="account-region-card-top">
+                        <span>REGION</span>
+                        <span>{region.locations.length} {region.locations.length === 1 ? "LOCATION" : "LOCATIONS"}</span>
+                      </div>
+                      <h3>{region.name}</h3>
+                      {relevantHouses.length > 0 && (
+                        <ul>
+                          {relevantHouses.map((house) => (
+                            <li key={house.id}>
+                              <span>{house.name}</span>
+                              <small>
+                                {house.treasuryIsEstimate ? "Estimated treasury: " : "Treasury: "}
+                                {formatTreasury(house.treasuryAmount)}
+                                {house.treasurySourceNote ? ` · ${house.treasurySourceNote}` : ""}
+                                {house.debtSummary ? ` · ${house.debtSummary}` : ""}
+                              </small>
+                            </li>
+                          ))}
+                        </ul>
                       )}
-                    </ul>
-                  ) : (
-                    <p className="account-region-empty">No locations have been recorded for this region.</p>
-                  )}
-                  {region.recentEvents.length > 0 && (
-                    <div className="account-region-events">
-                      <span>RECENTLY REPORTED</span>
-                      {region.recentEvents.map((event) => (
-                        <p key={event.id}>
-                          <strong>{event.title}</strong>
-                          {event.publicSummary && ` — ${event.publicSummary}`}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
+                      {region.locations.length > 0 ? (
+                        <ul>
+                          {region.locations.slice(0, 5).map((location) => (
+                            <li key={location.id}>
+                              <span>{location.name}</span>
+                              <small>{location.house ?? location.locationType.replaceAll("_", " ")}</small>
+                            </li>
+                          ))}
+                          {region.locations.length > 5 && (
+                            <li className="account-region-more">
+                              +{region.locations.length - 5} more recorded locations
+                            </li>
+                          )}
+                        </ul>
+                      ) : (
+                        <p className="account-region-empty">No locations have been recorded for this region.</p>
+                      )}
+                      {region.recentEvents.length > 0 && (
+                        <div className="account-region-events">
+                          <span>RECENTLY REPORTED</span>
+                          {region.recentEvents.map((event) => (
+                            <p key={event.id}>
+                              <strong>{event.title}</strong>
+                              {event.publicSummary && ` — ${event.publicSummary}`}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+              })}
+            </div>
+          </details>
 
           <div className="account-realm-details">
             <section className="account-realm-panel">
@@ -259,7 +266,7 @@ function RealmOverviewSection({
             </section>
 
             <section className="account-realm-panel">
-              <p className="eyebrow">PLEDGES & PRESSURES</p>
+              <p className="eyebrow">PUBLIC PLEDGES & PRESSURES</p>
               <h3>Diplomacy</h3>
               {overview.diplomacy.length > 0 ? (
                 <ul>
@@ -306,6 +313,61 @@ function RealmOverviewSection({
           </div>
         </>
       ) : null}
+    </section>
+  );
+}
+
+function MilitaryMovementSection({
+  overview,
+}: {
+  overview: RealmOverview | null;
+}) {
+  return (
+    <section id="military" className="account-military" aria-labelledby="account-military-heading">
+      <header className="account-military-heading">
+        <p className="eyebrow"><span />MILITARY &amp; MOVEMENT</p>
+        <h2 id="account-military-heading">Known force context.</h2>
+        <p>
+          Only regional estimates are shown. Active journeys, formations,
+          muster progress, and carried supplies are not available in this
+          account view.
+        </p>
+      </header>
+      {overview && (
+        <details className="account-force-estimates">
+          <summary>Regional force estimates · potential, not raised armies</summary>
+          <div className="account-force-list">
+            {overview.regions.flatMap((region) =>
+              region.militaryEstimates.map((estimate) => (
+                <article key={estimate.id}>
+                  <div>
+                    <strong>{estimate.forceName}</strong>
+                    <span>{region.name} · {estimate.readinessStatus.replaceAll("_", " ")}</span>
+                  </div>
+                  <p>
+                    {formatMilitaryEstimate(estimate)} · {estimate.confidenceLevel.replaceAll("_", " ")} confidence
+                    {estimate.isGameplayAssumption ? " · gameplay estimate" : ""}
+                    {estimate.summary ? ` — ${estimate.summary}` : ""}
+                  </p>
+                </article>
+              )),
+            )}
+            {overview.regions.every((region) => region.militaryEstimates.length === 0) && (
+              <p>No regional force estimates are recorded.</p>
+            )}
+          </div>
+        </details>
+      )}
+      {!overview && (
+        <p className="account-military-error" role="status">
+          Regional force estimates could not be loaded.
+        </p>
+      )}
+      <p className="account-military-note">
+        You may still request travel, muster, or military action. The resolver
+        checks actual routes, forces, and resources; estimates are potential,
+        not raised armies, and do not guarantee an outcome.
+      </p>
     </section>
   );
 }

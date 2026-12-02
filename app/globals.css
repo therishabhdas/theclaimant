@@ -332,6 +332,9 @@ a:focus-visible {
 .account-intro h1 { margin: 13px 0 7px; font-family: var(--serif); font-size: clamp(42px, 6vw, 64px); font-weight: 400; letter-spacing: -.05em; }
 .account-intro > p:last-child { margin: 0; color: var(--ink-soft); font-size: 13px; }
 .account-intro > p:last-child strong { color: var(--ink); font-weight: 650; }
+.account-workspace-nav { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 21px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.account-workspace-nav a { color: var(--red); font-size: 10px; text-decoration: underline; text-underline-offset: 3px; }
+.account-workspace-nav a:focus-visible, .world-turn-starter:focus-visible, .world-turn-form select:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 .character-draw-section { display: grid; grid-template-columns: minmax(240px, .75fr) minmax(0, 1.25fr); align-items: center; gap: 6%; padding: 36px max(9%, calc((100vw - 1210px) / 2)) 65px; background: var(--ink); color: var(--paper); }
 .character-draw-heading .eyebrow { color: #c88864; }
 .character-draw-heading h2 { margin: 18px 0 12px; color: #f1eadc; font-family: var(--serif); font-size: clamp(34px, 4.5vw, 53px); font-weight: 400; letter-spacing: -.045em; line-height: 1.08; }
@@ -385,6 +388,7 @@ a:focus-visible {
 .world-turn-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-bottom: 20px; border-bottom: 1px solid #d7cebd; }
 .world-turn-heading .eyebrow { margin: 0 0 8px; }
 .world-turn-heading h2 { margin: 0; font-family: var(--serif); font-size: clamp(29px, 4vw, 42px); font-weight: 400; letter-spacing: -.04em; }
+.world-turn-actor { margin: 6px 0 0; color: #655e53; font-family: var(--serif); font-size: 11px; }
 .world-turn-phase { padding: 6px 10px; border: 1px solid #b28c55; color: #66502f; font-size: 8px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 .world-turn-phase.is-resolving { border-color: var(--red); color: var(--red); }
 .world-turn-status { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; padding: 19px 0; }
@@ -403,7 +407,10 @@ a:focus-visible {
 .world-turn-outcome pre { max-width: 100%; overflow-x: auto; padding: 10px; background: #eee7d9; color: var(--ink); font-size: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .world-turn-form { display: grid; gap: 9px; padding-top: 18px; border-top: 1px solid #d7cebd; }
 .world-turn-form label { color: var(--ink); font-family: var(--serif); font-size: 21px; }
+.world-turn-form label[for="world-turn-intent"] { font-size: 15px; }
 .world-turn-form > p { margin: -5px 0 3px; color: #655e53; font-size: 11px; line-height: 1.6; }
+.world-turn-form select { width: min(100%, 430px); min-height: 40px; padding: 8px 11px; border: 1px solid #bfb6a6; border-radius: 0; background: #fffdf7; color: var(--ink); font: inherit; font-size: 11px; }
+.world-turn-starter { width: fit-content; padding: 0; border: 0; background: none; color: var(--red); cursor: pointer; font: inherit; font-size: 10px; text-decoration: underline; text-underline-offset: 3px; }
 .world-turn-form textarea { width: 100%; min-height: 105px; resize: vertical; padding: 12px 14px; border: 1px solid #bfb6a6; border-radius: 0; background: #fffdf7; color: var(--ink); font: inherit; font-size: 12px; line-height: 1.6; }
 .world-turn-form textarea:focus-visible, .world-turn-refresh:focus-visible, .world-turn-submit-row .button-primary:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 .world-turn-submit-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -459,6 +466,23 @@ a:focus-visible {
 .account-recent-events time { padding-top: 2px; color: #887e6d; font-size: 8px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .account-recent-events li p { margin: 4px 0 0; color: #655e53; font-family: var(--serif); font-size: 11px; line-height: 1.6; }
 .account-realm-error { margin: 0; padding: 16px; border-left: 2px solid var(--red); background: #f2ede2; color: var(--red-deep); font-size: 12px; line-height: 1.65; }
+.account-regional-records { margin: 24px 0 0; border-top: 1px solid #bfb6a6; border-bottom: 1px solid #bfb6a6; }
+.account-regional-records > summary, .account-force-estimates > summary { padding: 14px 0; color: var(--red); cursor: pointer; font-size: 10px; font-weight: 650; }
+.account-regional-records[open] > summary, .account-force-estimates[open] > summary { margin-bottom: 12px; }
+.account-military { padding: 38px max(9%, calc((100vw - 1210px) / 2)) 42px; border-top: 1px solid var(--line); background: var(--paper); }
+.account-military-heading { display: grid; grid-template-columns: minmax(0, .8fr) minmax(260px, 1fr); align-items: end; gap: 10px 32px; }
+.account-military-heading .eyebrow { grid-column: 1 / -1; }
+.account-military-heading h2 { margin: 0; font-family: var(--serif); font-size: clamp(30px, 4vw, 42px); font-weight: 400; letter-spacing: -.04em; }
+.account-military-heading > p { margin: 0; color: #655e53; font-family: var(--serif); font-size: 12px; line-height: 1.7; }
+.account-force-estimates { margin-top: 23px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.account-force-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
+.account-force-list article { padding: 11px 0; border-top: 1px solid #ded6c7; }
+.account-force-list article > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; }
+.account-force-list strong { color: var(--ink); font-family: var(--serif); font-size: 13px; font-weight: 500; }
+.account-force-list span, .account-force-list p { color: #655e53; font-size: 10px; }
+.account-force-list p { margin: 5px 0 0; line-height: 1.6; }
+.account-military-note, .account-military-error { margin: 16px 0 0; color: #655e53; font-family: var(--serif); font-size: 11px; line-height: 1.7; }
+.account-military-error { color: var(--red-deep); }
 @keyframes character-wheel-spin { to { transform: rotate(360deg); } }
 
 .directory-hero { position: relative; width: min(82%, 1210px); min-height: 370px; margin: 0 auto; padding: 78px 0 67px; }
@@ -554,6 +578,7 @@ a:focus-visible {
   .opening-section, .regions-section, .knowledge-section { padding: 40px 22px 47px; }
   .directory-hero { width: calc(100% - 44px); min-height: 0; padding: 52px 0 38px; }
   .account-intro { width: calc(100% - 44px); padding: 38px 0 14px; }
+  .account-workspace-nav { gap: 12px; }
   .character-draw-section { grid-template-columns: 1fr; gap: 29px; padding: 35px 22px 42px; }
   .character-draw-heading h2 { font-size: 36px; }
   .draw-wheel-frame { width: min(78vw, 290px); }
@@ -574,6 +599,10 @@ a:focus-visible {
   .account-region-card h3 { font-size: 18px; }
   .account-realm-details { grid-template-columns: 1fr; margin-top: 20px; }
   .account-realm-panel { padding: 20px 18px; }
+  .account-military { padding: 34px 22px 38px; }
+  .account-military-heading { grid-template-columns: 1fr; gap: 10px; }
+  .account-military-heading .eyebrow { grid-column: auto; }
+  .account-force-list { grid-template-columns: 1fr; }
   .account-recent-events { grid-column: auto; }
   .account-recent-events li { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; }
   .directory-hero h1 { margin-top: 19px; font-size: clamp(49px, 12vw, 72px); }
