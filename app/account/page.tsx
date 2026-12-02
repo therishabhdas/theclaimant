@@ -6,6 +6,7 @@ import { signOut } from "../auth/actions";
 import { SiteFooter, SiteHeader } from "../components/site-chrome";
 import CampaignIntelligence from "./campaign-intelligence";
 import CharacterDraw from "./character-draw";
+import CorrespondencePanel from "./correspondence-panel";
 import WorldTurnPanel from "./world-turn-panel";
 import {
   getAssignedCharacter,
@@ -24,7 +25,7 @@ import { createClient } from "../../lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "Your campaign",
-  description: "Play one character, submit shared-turn orders, and follow public developments in The Claimant.",
+  description: "Play one character, submit shared-turn orders, exchange private letters, and follow public developments in The Claimant.",
 };
 
 function formatTreasury(amount: number | null) {
@@ -124,6 +125,7 @@ async function AccountDetails() {
             <a href="#journeys">Journeys</a>
             <a href="#military">Command &amp; supplies</a>
             <a href="#orders">Orders</a>
+            <a href="#letters">Letters</a>
           </nav>
         )}
       </section>
@@ -149,6 +151,12 @@ async function AccountDetails() {
           initialError={turnStatusError}
           characterName={assignedCharacter.displayName}
           currentLocation={characterDetails?.currentLocation ?? assignedCharacter.location}
+        />
+      )}
+      {assignedCharacter && (
+        <CorrespondencePanel
+          characterId={assignedCharacter.id}
+          characterName={assignedCharacter.displayName}
         />
       )}
       <section className="account-actions">

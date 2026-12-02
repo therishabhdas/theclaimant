@@ -158,6 +158,27 @@ simultaneous world context, but accepted orders are still attempts: actual
 effects and the canonical turn summary are derived from committed state
 changes. Run both after the world-state, opening-state, and travel migrations.
 
+After [`supabase/global-turn-cycle.sql`](./supabase/global-turn-cycle.sql) and
+the opening-state seed, apply
+[`supabase/correspondence-system.sql`](./supabase/correspondence-system.sql).
+It adds private, persistent character-to-character letters, participant-scoped
+row policies, authenticated draft/dispatch/read procedures, and a delivery
+transition tied to the existing `world_state.turn_number` update. Authenticated
+players may act only as their database-assigned character; message content and
+participants are immutable, and recipients cannot read content before delivery.
+
+Dispatch is recorded immediately for the next shared turn. When that turn is
+committed, the letter enters transit; it is delivered at the next committed
+turn if the recipient remains marked playable and is not recorded as dead or
+deceased. Otherwise delivery fails with a persisted reason. This is a simple
+turn-based rule, not a modeled raven or messenger route, speed, or travel-time
+system. A recipient's read timestamp is recorded only when they open a
+delivered conversation. No NPC correspondence is generated automatically.
+The transaction-wrapped regression script is
+[`supabase/tests/correspondence-system.test.sql`](./supabase/tests/correspondence-system.test.sql);
+it rolls back its fixtures and requires two active assigned accounts plus one
+unassigned living playable character.
+
 After both gameplay scripts, run
 [`supabase/political-authority.sql`](./supabase/political-authority.sql).
 It creates extensible political entities, offices, recognition and dispute
