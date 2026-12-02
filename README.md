@@ -176,8 +176,12 @@ system. A recipient's read timestamp is recorded only when they open a
 delivered conversation. No NPC correspondence is generated automatically.
 The transaction-wrapped regression script is
 [`supabase/tests/correspondence-system.test.sql`](./supabase/tests/correspondence-system.test.sql);
-it rolls back its fixtures and requires two active assigned accounts plus one
-unassigned living playable character.
+it rolls back its fixtures and requires one active assigned account plus one
+unassigned living playable character. A second assigned account is optional;
+without one, the test uses an unassigned character as the correspondent. It
+advances the world turn through the
+production trigger and checks delivery, failure, participant authorization,
+immutable message/thread data, deletion guards, and invalid state transitions.
 
 After both gameplay scripts, run
 [`supabase/political-authority.sql`](./supabase/political-authority.sql).
