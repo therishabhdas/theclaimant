@@ -119,8 +119,9 @@ function CharacterDetails({
           <p className="eyebrow">CLAIM & POWER</p>
           <h3>{character.claimTarget ?? "Your political standing"}</h3>
           <p>
-            Titles shown above reflect the opening record. Current formal
-            offices and delegations are not available in this account view.
+            Opening titles and claims are distinct from recognized authority.
+            Current positions, disputes, and delegated responsibilities appear
+            in the campaign intelligence below.
           </p>
           <dl className="assigned-character-facts">
             <div>

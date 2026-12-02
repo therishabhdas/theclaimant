@@ -483,6 +483,19 @@ a:focus-visible {
 .account-force-list p { margin: 5px 0 0; line-height: 1.6; }
 .account-military-note, .account-military-error { margin: 16px 0 0; color: #655e53; font-family: var(--serif); font-size: 11px; line-height: 1.7; }
 .account-military-error { color: var(--red-deep); }
+.account-intelligence-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 38px; margin-top: 20px; }
+.account-intelligence-section { min-width: 0; padding: 21px 0 17px; border-top: 1px solid #d2c9b9; }
+.account-intelligence-section .eyebrow { margin: 0 0 8px; color: var(--red); }
+.account-intelligence-section h3 { margin: 0 0 12px; font-family: var(--serif); font-size: 23px; font-weight: 400; }
+.account-intelligence-section h4 { margin: 20px 0 8px; color: #6f5740; font-family: var(--serif); font-size: 16px; font-weight: 500; }
+.account-intelligence-section > p:not(.eyebrow) { margin: 9px 0 0; color: #655e53; font-family: var(--serif); font-size: 11px; line-height: 1.65; }
+.account-intelligence-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.account-intelligence-list li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid #e1d9cb; }
+.account-intelligence-list strong { color: var(--ink); font-family: var(--serif); font-size: 13px; font-weight: 500; }
+.account-intelligence-list span, .account-intelligence-list small { color: #655e53; font-size: 9px; line-height: 1.6; }
+.account-intelligence-list p { margin: 2px 0 0; color: #514a3f; font-family: var(--serif); font-size: 11px; line-height: 1.6; }
+.account-intelligence-note { grid-column: 1 / -1; margin: 12px 0 0; color: #756c5e; font-family: var(--serif); font-size: 10px; line-height: 1.65; }
+.account-intelligence-grid > .account-force-estimates { grid-column: 1 / -1; }
 @keyframes character-wheel-spin { to { transform: rotate(360deg); } }
 
 .directory-hero { position: relative; width: min(82%, 1210px); min-height: 370px; margin: 0 auto; padding: 78px 0 67px; }
@@ -602,6 +615,8 @@ a:focus-visible {
   .account-military { padding: 34px 22px 38px; }
   .account-military-heading { grid-template-columns: 1fr; gap: 10px; }
   .account-military-heading .eyebrow { grid-column: auto; }
+  .account-intelligence-grid { grid-template-columns: 1fr; gap: 0; }
+  .account-intelligence-note, .account-intelligence-grid > .account-force-estimates { grid-column: auto; }
   .account-force-list { grid-template-columns: 1fr; }
   .account-recent-events { grid-column: auto; }
   .account-recent-events li { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; }

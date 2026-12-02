@@ -1,6 +1,15 @@
 import "server-only";
 
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+import {
+  assertCampaignCharacterAssignment,
+  projectCharacterCampaignIntelligence,
+  readProjectionRows,
+  type CampaignIntelligenceProjectionInput,
+  type CharacterCampaignIntelligence,
+} from "./account-intelligence-projection";
+
+export type { CharacterCampaignIntelligence } from "./account-intelligence-projection";
 
 type CharacterCore = {
   id: number;
@@ -303,6 +312,391 @@ export async function getCharacterAccountDetails(
     resources: assignment.resources ?? {},
     personality: assignment.personality ?? {},
   };
+}
+
+export async function getCharacterCampaignIntelligence(
+  userId: string,
+  characterId: number,
+): Promise<CharacterCampaignIntelligence> {
+  const supabase = getAdminClient();
+  const [assignmentResult, currentTurnResult] = await Promise.all([
+    supabase
+      .from("user_character_assignments")
+      .select("user_id, character_id, current_location_id")
+      .eq("user_id", userId)
+      .eq("character_id", characterId)
+      .maybeSingle(),
+    supabase
+      .from("world_state")
+      .select("turn_number")
+      .eq("id", 1)
+      .maybeSingle(),
+  ]);
+  throwOnError(assignmentResult.error, "the character assignment");
+  throwOnError(currentTurnResult.error, "the current world turn");
+  const assignment = assignmentResult.data;
+  assertCampaignCharacterAssignment(assignment, userId, characterId);
+  if (!currentTurnResult.data) {
+    throw new Error("The current world turn has not been initialized.");
+  }
+
+  const [
+    ownPositionsResult,
+    delegationsResult,
+    journeyParticipantsResult,
+    formationsResult,
+    requestedMustersResult,
+  ] = await Promise.all([
+    supabase
+      .from("political_authority_positions")
+      .select("id, entity_id, character_id, position_name, responsibilities, scope_region_id, scope_location_id, appointment_basis, position_status, recognition_status, is_disputed, is_public, recognized_by, valid_from_turn, valid_through_turn")
+      .eq("world_state_id", 1)
+      .eq("character_id", characterId),
+    supabase
+      .from("political_delegations")
+      .select("id, authority_position_id, delegator_character_id, delegate_character_id, responsibilities, scope_region_id, scope_location_id, status, recognition_status, is_public, starts_turn, ends_turn")
+      .eq("world_state_id", 1)
+      .or(`delegator_character_id.eq.${characterId},delegate_character_id.eq.${characterId}`)
+      .in("status", ["active", "contested", "unknown"]),
+    supabase
+      .from("travel_journey_participants")
+      .select("journey_id, character_id, participation_status")
+      .eq("character_id", characterId),
+    supabase
+      .from("military_formations")
+      .select("id, source_muster_order_id, formation_name, formation_type, house_id, allegiance_house_id, commander_character_id, region_id, location_id, troop_strength, composition_status, morale, readiness_status, status, supply_units, supply_capacity_units, supply_status, supply_shortage_days, provisions_days, is_public")
+      .eq("world_state_id", 1)
+      .or(`is_public.eq.true,commander_character_id.eq.${characterId}`),
+    supabase
+      .from("game_muster_orders")
+      .select("id, requested_by_character_id, force_size, region_id, assembly_location_id, status, required_days, elapsed_days")
+      .eq("world_state_id", 1)
+      .eq("requested_by_character_id", characterId),
+  ]);
+
+  const ownPositions = readProjectionRows(
+    ownPositionsResult,
+    "the character's political positions",
+  );
+  const delegations = readProjectionRows(
+    delegationsResult,
+    "the character's political delegations",
+  );
+  const journeyParticipants = readProjectionRows(
+    journeyParticipantsResult,
+    "the character's travel participations",
+  );
+  const formations = readProjectionRows(
+    formationsResult,
+    "the character's authorized military formations",
+  );
+  const requestedMusters = readProjectionRows(
+    requestedMustersResult,
+    "the character's muster orders",
+  );
+
+  const ownPositionIds = new Set(ownPositions.map((row) => row.id));
+  const relatedPositionIds = [
+    ...new Set([
+      ...ownPositions.map((row) => row.id),
+      ...delegations.map((row) => row.authority_position_id),
+    ]),
+  ];
+  const [publicRecognitionsResult, ownRecognitionsResult] = await Promise.all([
+    relatedPositionIds.length > 0
+      ? supabase
+          .from("political_authority_recognitions")
+          .select("id, authority_position_id, recognized_by_character_id, recognition_status, is_public, turn_number")
+          .eq("world_state_id", 1)
+          .in("authority_position_id", relatedPositionIds)
+          .eq("is_public", true)
+      : Promise.resolve({ data: [], error: null }),
+    supabase
+      .from("political_authority_recognitions")
+      .select("id, authority_position_id, recognized_by_character_id, recognition_status, is_public, turn_number")
+      .eq("world_state_id", 1)
+      .eq("recognized_by_character_id", characterId),
+  ]);
+  const publicRecognitions = readProjectionRows(
+    publicRecognitionsResult,
+    "public authority recognitions",
+  );
+  const ownRecognitions = readProjectionRows(
+    ownRecognitionsResult,
+    "the character's authority recognitions",
+  );
+  const recognitionsById = new Map(
+    [...publicRecognitions, ...ownRecognitions].map((row) => [row.id, row]),
+  );
+  const recognitions = [...recognitionsById.values()];
+  const positionIds = [
+    ...new Set([
+      ...relatedPositionIds,
+      ...ownRecognitions.map((row) => row.authority_position_id),
+    ]),
+  ];
+  const referencePositionIds = positionIds.filter((id) => !ownPositionIds.has(id));
+  const [referencedPositionsResult, historyResult] = await Promise.all([
+    referencePositionIds.length > 0
+      ? supabase
+          .from("political_authority_positions")
+          .select("id, entity_id, character_id, position_name, responsibilities, scope_region_id, scope_location_id, appointment_basis, position_status, recognition_status, is_disputed, is_public, recognized_by, valid_from_turn, valid_through_turn")
+          .eq("world_state_id", 1)
+          .in("id", referencePositionIds)
+      : Promise.resolve({ data: [], error: null }),
+    positionIds.length > 0
+      ? supabase
+          .from("political_authority_history")
+          .select("id, authority_position_id, changed_by_character_id, turn_number, change_type, source_event_id")
+          .in("authority_position_id", positionIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  const referencedPositions = readProjectionRows(
+    referencedPositionsResult,
+    "related political positions",
+  );
+  const authorityHistory = readProjectionRows(
+    historyResult,
+    "relevant public authority changes",
+  );
+  const positions = [...ownPositions, ...referencedPositions];
+  const publicEventIds = [
+    ...new Set(
+      authorityHistory
+        .map((row) => row.source_event_id)
+        .filter((id): id is number => id !== null),
+    ),
+  ];
+
+  const journeyIds = [
+    ...new Set(journeyParticipants.map((row) => row.journey_id)),
+  ];
+  const [journeysResult, journeyLegsResult, militaryMovementsResult] =
+    await Promise.all([
+      journeyIds.length > 0
+        ? supabase
+            .from("travel_journeys")
+            .select("id, origin_location_id, destination_location_id, status, party_type, party_size, current_leg_sequence, current_transit_node_id, distance_travelled_miles, elapsed_days, estimated_duration_days, estimated_arrival_at, delay_days, delay_reason")
+            .eq("world_state_id", 1)
+            .in("id", journeyIds)
+        : Promise.resolve({ data: [], error: null }),
+      journeyIds.length > 0
+        ? supabase
+            .from("travel_journey_legs")
+            .select("journey_id, sequence_number, route_option_leg_id, status, estimated_days, delay_days")
+            .in("journey_id", journeyIds)
+        : Promise.resolve({ data: [], error: null }),
+      formations.some((row) => row.commander_character_id === characterId)
+        ? supabase
+            .from("military_movements")
+            .select("formation_id, origin_location_id, destination_location_id, duration_days, elapsed_days, status")
+            .eq("world_state_id", 1)
+            .in(
+              "formation_id",
+              formations
+                .filter((row) => row.commander_character_id === characterId)
+                .map((row) => row.id),
+            )
+            .in("status", ["in_progress", "delayed"])
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+  const journeys = readProjectionRows(journeysResult, "the character's journeys");
+  const journeyLegs = readProjectionRows(
+    journeyLegsResult,
+    "the character's journey progress",
+  );
+  const militaryMovements = readProjectionRows(
+    militaryMovementsResult,
+    "movement of authorized formations",
+  );
+  const routeOptionLegIds = [
+    ...new Set(
+      journeyLegs
+        .map((row) => row.route_option_leg_id)
+        .filter((id): id is number => id !== null),
+    ),
+  ];
+  const transitNodeIds = [
+    ...new Set(
+      journeys
+        .map((row) => row.current_transit_node_id)
+        .filter((id): id is number => id !== null),
+    ),
+  ];
+  const directCommandMusterIds = [
+    ...new Set(
+      formations
+        .filter((row) => row.commander_character_id === characterId)
+        .map((row) => row.source_muster_order_id)
+        .filter((id): id is number => id !== null),
+    ),
+  ];
+  const requestedMusterIds = requestedMusters.map((row) => row.id);
+  const linkedMusterIds = directCommandMusterIds.filter(
+    (id) => !requestedMusterIds.includes(id),
+  );
+  const [routeOptionLegsResult, transitNodesResult, linkedMustersResult, createdMustersResult] =
+    await Promise.all([
+      routeOptionLegIds.length > 0
+        ? supabase
+            .from("travel_route_option_legs")
+            .select("id, from_location_id, to_location_id")
+            .in("id", routeOptionLegIds)
+        : Promise.resolve({ data: [], error: null }),
+      transitNodeIds.length > 0
+        ? supabase
+            .from("travel_transit_nodes")
+            .select("id, node_name")
+            .in("id", transitNodeIds)
+        : Promise.resolve({ data: [], error: null }),
+      linkedMusterIds.length > 0
+        ? supabase
+            .from("game_muster_orders")
+            .select("id, requested_by_character_id, force_size, region_id, assembly_location_id, status, required_days, elapsed_days")
+            .eq("world_state_id", 1)
+            .in("id", linkedMusterIds)
+        : Promise.resolve({ data: [], error: null }),
+      requestedMusterIds.length > 0
+        ? supabase
+            .from("military_formations")
+            .select("source_muster_order_id")
+            .eq("world_state_id", 1)
+            .in("source_muster_order_id", requestedMusterIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+  const routeOptionLegs = readProjectionRows(
+    routeOptionLegsResult,
+    "the current journey route legs",
+  );
+  const transitNodes = readProjectionRows(
+    transitNodesResult,
+    "the character's recorded travel progress",
+  );
+  const linkedMusters = readProjectionRows(
+    linkedMustersResult,
+    "muster orders for commanded formations",
+  );
+  const createdMusters = readProjectionRows(
+    createdMustersResult,
+    "the character's completed muster records",
+  );
+  const musterOrders = [...requestedMusters, ...linkedMusters];
+
+  const regionIds = [
+    ...new Set([
+      ...positions.map((row) => row.scope_region_id),
+      ...delegations.map((row) => row.scope_region_id),
+      ...formations.map((row) => row.region_id),
+      ...musterOrders.map((row) => row.region_id),
+    ].filter((id): id is number => id !== null)),
+  ];
+  const relevantLocationIds = [
+    ...new Set([
+      assignment.current_location_id,
+      ...positions.map((row) => row.scope_location_id),
+      ...delegations.map((row) => row.scope_location_id),
+      ...journeys.flatMap((row) => [row.origin_location_id, row.destination_location_id]),
+      ...routeOptionLegs.flatMap((row) => [row.from_location_id, row.to_location_id]),
+      ...formations.map((row) => row.location_id),
+      ...militaryMovements.flatMap((row) => [row.origin_location_id, row.destination_location_id]),
+      ...musterOrders.map((row) => row.assembly_location_id),
+    ].filter((id): id is number => id !== null)),
+  ];
+  const [regionsResult, locationsResult, publicEventsResult, entitiesResult, charactersResult] =
+    await Promise.all([
+      regionIds.length > 0
+        ? supabase.from("world_regions").select("id, name").eq("world_state_id", 1).in("id", regionIds)
+        : Promise.resolve({ data: [], error: null }),
+      relevantLocationIds.length > 0
+        ? supabase.from("playable_locations").select("id, name").in("id", relevantLocationIds)
+        : Promise.resolve({ data: [], error: null }),
+      publicEventIds.length > 0
+        ? supabase.from("game_events").select("id, public_summary").in("id", publicEventIds).not("public_summary", "is", null)
+        : Promise.resolve({ data: [], error: null }),
+      positions.length > 0
+        ? supabase.from("political_entities").select("id, name").in("id", [...new Set(positions.map((row) => row.entity_id))])
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from("playable_characters")
+        .select("id, display_name")
+        .in("id", [...new Set([
+          characterId,
+          ...delegations.flatMap((row) => [
+            row.delegator_character_id,
+            row.delegate_character_id,
+          ]),
+          ...recognitions.map((row) => row.recognized_by_character_id),
+          ...formations
+            .map((row) => row.commander_character_id)
+            .filter((id): id is number => id !== null),
+          ...musterOrders.map((row) => row.requested_by_character_id),
+        ])]),
+    ]);
+  const regions = readProjectionRows(regionsResult, "relevant political regions");
+  const locations = readProjectionRows(locationsResult, "relevant locations");
+  const publicEvents = readProjectionRows(publicEventsResult, "public authority event summaries");
+  const entities = readProjectionRows(entitiesResult, "relevant political entities");
+  const characters = readProjectionRows(charactersResult, "relevant character names");
+  const relevantHouseIds = [
+    ...new Set([
+      ...formations.flatMap((row) => [
+        row.house_id,
+        row.allegiance_house_id,
+      ]),
+    ].filter((id): id is number => id !== null)),
+  ];
+  const [housesResult, publicDepotsResult] = await Promise.all([
+    relevantHouseIds.length > 0
+      ? supabase.from("houses").select("id, name").in("id", relevantHouseIds)
+      : Promise.resolve({ data: [], error: null }),
+    relevantLocationIds.length > 0
+      ? supabase
+          .from("military_supply_depots")
+          .select("id, house_id, location_id, supply_units, is_public")
+          .eq("world_state_id", 1)
+          .eq("is_public", true)
+          .in("location_id", relevantLocationIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  const houses = readProjectionRows(housesResult, "houses related to visible formations");
+  const publicDepots = readProjectionRows(publicDepotsResult, "public supply depots");
+  const depotHouseIds = [
+    ...new Set(publicDepots.map((row) => row.house_id)),
+  ].filter((id) => !relevantHouseIds.includes(id));
+  const extraHousesResult = depotHouseIds.length > 0
+    ? await supabase.from("houses").select("id, name").in("id", depotHouseIds)
+    : { data: [], error: null };
+  const allHouses = [
+    ...houses,
+    ...readProjectionRows(extraHousesResult, "houses named by public supply depots"),
+  ];
+
+  const input: CampaignIntelligenceProjectionInput = {
+    positions: positions as CampaignIntelligenceProjectionInput["positions"],
+    delegations: delegations as CampaignIntelligenceProjectionInput["delegations"],
+    recognitions: recognitions as CampaignIntelligenceProjectionInput["recognitions"],
+    authorityHistory: authorityHistory as CampaignIntelligenceProjectionInput["authorityHistory"],
+    publicEvents: publicEvents as CampaignIntelligenceProjectionInput["publicEvents"],
+    entities: entities as CampaignIntelligenceProjectionInput["entities"],
+    characters: characters as CampaignIntelligenceProjectionInput["characters"],
+    houses: allHouses as CampaignIntelligenceProjectionInput["houses"],
+    regions: regions as CampaignIntelligenceProjectionInput["regions"],
+    locations: locations as CampaignIntelligenceProjectionInput["locations"],
+    journeyParticipants: journeyParticipants as CampaignIntelligenceProjectionInput["journeyParticipants"],
+    journeys: journeys as CampaignIntelligenceProjectionInput["journeys"],
+    journeyLegs: journeyLegs as CampaignIntelligenceProjectionInput["journeyLegs"],
+    routeOptionLegs: routeOptionLegs as CampaignIntelligenceProjectionInput["routeOptionLegs"],
+    transitNodes: transitNodes as CampaignIntelligenceProjectionInput["transitNodes"],
+    formations: formations as CampaignIntelligenceProjectionInput["formations"],
+    militaryMovements: militaryMovements as CampaignIntelligenceProjectionInput["militaryMovements"],
+    musterOrders: musterOrders as CampaignIntelligenceProjectionInput["musterOrders"],
+    createdMusterOrderIds: createdMusters
+      .map((row) => row.source_muster_order_id)
+      .filter((id): id is number => id !== null),
+    publicDepots: publicDepots as CampaignIntelligenceProjectionInput["publicDepots"],
+    currentTurn: currentTurnResult.data.turn_number,
+  };
+  return projectCharacterCampaignIntelligence(characterId, input);
 }
 
 export async function getRealmOverview(): Promise<RealmOverview> {

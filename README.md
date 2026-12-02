@@ -28,9 +28,10 @@ and character-specific knowledge is not shared automatically.
   opening affiliations, not live territorial control or garrison strength.
 - **Account (`/account`)** — Lets an authenticated player draw one character,
   compose and submit one primary order per shared turn, view that character's
-  private resolved outcome, and read public realm and regional force context.
-  Formation, muster, supply, and journey details are not surfaced in the
-  player-facing account projection.
+  private resolved outcome, and inspect character-scoped authority,
+  delegations, journeys, commanded or public formations, relevant musters,
+  recorded supplies, and public depots. It does not expose unrelated private
+  military records or private supply inventories.
 - **System check (`/inspect`)** — An intentionally unlinked, public read-only
   diagnostic page. It checks the registered application tables and their
   expected columns, reports estimated row counts except for private tables,
@@ -303,11 +304,17 @@ and waiting/personal-decision prompts. These only help phrase the existing
 free-text order; all submissions continue through the existing AI adjudication
 and database validation and resolution pipeline. The workspace shows the
 assigned character, current location, public situation and diplomacy, regional
-force estimates, and that character's private latest outcome. Regional force
-estimates are potential, not active formations. The account does not currently
-project current authority offices, active journeys, formations, muster
-progress, or formation supplies to players. It requires no additional database
-migration.
+force estimates, and that character's private latest outcome. Its campaign
+intelligence projection shows the character's own political positions and
+delegations involving them; journeys where the character is a recorded
+participant; formations explicitly commanded by the character or marked
+public; muster orders requested by the character or linked to formations they
+command; and supplies on those visible formations or in explicitly public
+depots near recorded activity. Movement details are shown only for formations
+under the character's command. House membership alone does not grant visibility
+into another house's private records. Regional force estimates remain
+potential, not active formations. This player-facing projection requires no
+additional database migration.
 
 ### Shared gameplay turns
 

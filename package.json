@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:account": "node --experimental-strip-types --test app/account/order-intents.test.mjs",
+    "test:account": "node --experimental-strip-types --test app/account/order-intents.test.mjs lib/game/account-intelligence-projection.test.mjs",
     "test:game": "node --experimental-strip-types --test lib/game/engine.test.mjs lib/game/knowledge.test.mjs lib/game/worker-auth.test.mjs",
     "worker:game-turns": "node scripts/game-turn-worker.mjs"
   },

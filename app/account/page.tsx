@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { signOut } from "../auth/actions";
 import { SiteFooter, SiteHeader } from "../components/site-chrome";
+import CampaignIntelligence from "./campaign-intelligence";
 import CharacterDraw from "./character-draw";
 import WorldTurnPanel from "./world-turn-panel";
 import {
@@ -12,8 +13,10 @@ import {
 } from "../../lib/game/character-assignment";
 import {
   getCharacterAccountDetails,
+  getCharacterCampaignIntelligence,
   getRealmOverview,
   type CharacterAccountDetails,
+  type CharacterCampaignIntelligence,
   type RealmOverview,
 } from "../../lib/game/account-world";
 import { getPlayerTurnStatus } from "../../lib/game/turn-service";
@@ -23,17 +26,6 @@ export const metadata: Metadata = {
   title: "Your campaign",
   description: "Play one character, submit shared-turn orders, and follow public developments in The Claimant.",
 };
-
-function formatMilitaryEstimate(estimate: RealmOverview["regions"][number]["militaryEstimates"][number]) {
-  if (estimate.minimumStrength === null || estimate.maximumStrength === null) {
-    return "Strength unknown";
-  }
-
-  const range = estimate.minimumStrength === estimate.maximumStrength
-    ? estimate.minimumStrength.toLocaleString()
-    : `${estimate.minimumStrength.toLocaleString()}–${estimate.maximumStrength.toLocaleString()}`;
-  return `${range} ${estimate.strengthUnit}`;
-}
 
 function formatTreasury(amount: number | null) {
   return amount === null ? "not recorded" : `${amount.toLocaleString()} gold dragons`;
@@ -60,6 +52,8 @@ async function AccountDetails() {
   let assignedCharacter: AssignedCharacter | null = null;
   let characterDetails: CharacterAccountDetails | null = null;
   let characterDetailsError: string | null = null;
+  let campaignIntelligence: CharacterCampaignIntelligence | null = null;
+  let campaignIntelligenceError: string | null = null;
   let turnStatus: Awaited<ReturnType<typeof getPlayerTurnStatus>> | null = null;
   let turnStatusError: string | null = null;
   let assignmentErrorMessage: string | null = null;
@@ -83,6 +77,17 @@ async function AccountDetails() {
         console.error("Unable to load the character's account details:", cause);
         characterDetailsError =
           "Some character details could not be loaded. Check that the world-state database setup is complete.";
+      }
+
+      try {
+        campaignIntelligence = await getCharacterCampaignIntelligence(
+          user.id,
+          assignedCharacter.id,
+        );
+      } catch (cause) {
+        console.error("Unable to load the character's campaign intelligence:", cause);
+        campaignIntelligenceError =
+          "Character-specific authority, journey, and military records could not be loaded.";
       }
 
       try {
@@ -115,19 +120,13 @@ async function AccountDetails() {
           <nav className="account-workspace-nav" aria-label="Campaign sections">
             <a href="#character">Character</a>
             <a href="#situation">Situation</a>
-            <a href="#military">Military &amp; movement</a>
+            <a href="#authority">Authority</a>
+            <a href="#journeys">Journeys</a>
+            <a href="#military">Command &amp; supplies</a>
             <a href="#orders">Orders</a>
           </nav>
         )}
       </section>
-      {assignedCharacter && (
-        <WorldTurnPanel
-          initialStatus={turnStatus}
-          initialError={turnStatusError}
-          characterName={assignedCharacter.displayName}
-          currentLocation={characterDetails?.currentLocation ?? assignedCharacter.location}
-        />
-      )}
       <CharacterDraw
         key={user.id}
         initialCharacter={assignedCharacter}
@@ -136,12 +135,22 @@ async function AccountDetails() {
         setupError={assignmentSetupError}
         initialError={assignmentErrorMessage}
       />
+      <RealmOverviewSection overview={realmOverview} error={realmOverviewError} />
       {assignedCharacter && (
-        <MilitaryMovementSection
+        <CampaignIntelligence
+          intelligence={campaignIntelligence}
+          error={campaignIntelligenceError}
           overview={realmOverview}
         />
       )}
-      <RealmOverviewSection overview={realmOverview} error={realmOverviewError} />
+      {assignedCharacter && (
+        <WorldTurnPanel
+          initialStatus={turnStatus}
+          initialError={turnStatusError}
+          characterName={assignedCharacter.displayName}
+          currentLocation={characterDetails?.currentLocation ?? assignedCharacter.location}
+        />
+      )}
       <section className="account-actions">
         <form action={signOut}>
           <button className="button-outline" type="submit">
@@ -313,61 +322,6 @@ function RealmOverviewSection({
           </div>
         </>
       ) : null}
-    </section>
-  );
-}
-
-function MilitaryMovementSection({
-  overview,
-}: {
-  overview: RealmOverview | null;
-}) {
-  return (
-    <section id="military" className="account-military" aria-labelledby="account-military-heading">
-      <header className="account-military-heading">
-        <p className="eyebrow"><span />MILITARY &amp; MOVEMENT</p>
-        <h2 id="account-military-heading">Known force context.</h2>
-        <p>
-          Only regional estimates are shown. Active journeys, formations,
-          muster progress, and carried supplies are not available in this
-          account view.
-        </p>
-      </header>
-      {overview && (
-        <details className="account-force-estimates">
-          <summary>Regional force estimates · potential, not raised armies</summary>
-          <div className="account-force-list">
-            {overview.regions.flatMap((region) =>
-              region.militaryEstimates.map((estimate) => (
-                <article key={estimate.id}>
-                  <div>
-                    <strong>{estimate.forceName}</strong>
-                    <span>{region.name} · {estimate.readinessStatus.replaceAll("_", " ")}</span>
-                  </div>
-                  <p>
-                    {formatMilitaryEstimate(estimate)} · {estimate.confidenceLevel.replaceAll("_", " ")} confidence
-                    {estimate.isGameplayAssumption ? " · gameplay estimate" : ""}
-                    {estimate.summary ? ` — ${estimate.summary}` : ""}
-                  </p>
-                </article>
-              )),
-            )}
-            {overview.regions.every((region) => region.militaryEstimates.length === 0) && (
-              <p>No regional force estimates are recorded.</p>
-            )}
-          </div>
-        </details>
-      )}
-      {!overview && (
-        <p className="account-military-error" role="status">
-          Regional force estimates could not be loaded.
-        </p>
-      )}
-      <p className="account-military-note">
-        You may still request travel, muster, or military action. The resolver
-        checks actual routes, forces, and resources; estimates are potential,
-        not raised armies, and do not guarantee an outcome.
-      </p>
     </section>
   );
 }
